@@ -1,0 +1,95 @@
+{
+    "taskDefinitionPropertiesId": null,
+    "appTasksMetadata": {
+        "appId": "ID068641f50a254225a50898a252da073e",
+        "appVersion": 1,
+        "appProcessKey": null,
+        "folderKey": null,
+        "fpsContext": {
+            "elementRunToken": {
+                "instanceId": "03f715ec-a31d-4556-b5ef-2d0bed034b3f/BpmnGenericWorkflow/Activity_XBoqkf/9badff8b-35a5-44bc-82cf-f8275085ec7c",
+                "runId": "96b637b9-bf05-4577-8ae4-53e57af4d204",
+                "elementId": "03f715ec-a31d-4556-b5ef-2d0bed034b3f/BpmnGenericWorkflow/Activity_XBoqkf/9badff8b-35a5-44bc-82cf-f8275085ec7c/WaitForHitlTask/4355f632-5121-4b26-b2e1-6468016f4067"
+            }
+        },
+        "runtime": null,
+        "appType": "Custom",
+        "creationTime": "2026-05-06T23:30:12.947Z",
+        "creatorUserId": 955627,
+        "creatorUserKey": "2056e092-4826-4804-a1cd-5b23d5e74772",
+        "id": 33518
+    },
+    "actionLabel": null,
+    "status": 0,
+    "data": {
+        "contentValidationData": {
+            "BucketName": "du_storage_bucket",
+            "BucketId": 83288,
+            "FolderId": 767173,
+            "FolderKey": "429e3259-6df0-4a35-ac24-d7a470f6522d",
+            "DocumentId": "6bd8fc81-3fe1-409e-96f6-03d9c2c826c8",
+            "DocumentPath": "/local/6bd8fc81-3fe1-409e-96f6-03d9c2c826c8_tmpAVMVg6.zip",
+            "EncodedDocumentPath": "/local/6bd8fc81-3fe1-409e-96f6-03d9c2c826c8_encoded.zip",
+            "TextPath": "/local/6bd8fc81-3fe1-409e-96f6-03d9c2c826c8_text.zip",
+            "DocumentObjectModelPath": "/local/6bd8fc81-3fe1-409e-96f6-03d9c2c826c8_dom.zip",
+            "TaxonomyPath": "/local/6bd8fc81-3fe1-409e-96f6-03d9c2c826c8_taxonomy.zip",
+            "AutomaticExtractionResultsPath": "/local/6bd8fc81-3fe1-409e-96f6-03d9c2c826c8_input_results.zip",
+            "ValidatedExtractionResultsPath": "/local/6bd8fc81-3fe1-409e-96f6-03d9c2c826c8_output_results.zip",
+            "ExtractorPayloadsPath": "",
+            "ShowOnlyRelevantPageRange": false,
+            "AdditionalDataPath": "/local/6bd8fc81-3fe1-409e-96f6-03d9c2c826c8_additional_data.zip",
+            "OriginalDocumentFileName": "tmpAVMVg6.pdf",
+            "CustomizationInfoPath": "/local/6bd8fc81-3fe1-409e-96f6-03d9c2c826c8_customization_info.zip"
+            }
+    },
+    "action": null,
+    "waitJobState": null,
+    "organizationUnitFullyQualifiedName": "Shared/LoopDoc",
+    "tags": [
+        {
+            "name": "externalid",
+            "displayName": "03f715ec-a31d-4556-b5ef-2d0bed034b3f",
+            "value": "03f715ec-a31d-4556-b5ef-2d0bed034b3f",
+            "displayValue": "03f715ec-a31d-4556-b5ef-2d0bed034b3f"
+        }
+    ],
+    "assignedToUser": null,
+    "taskSlaDetails": [],
+    "completedByUser": null,
+    "taskAssignmentCriteria": "SingleUser",
+    "taskAssignees": [],
+    "isCurrentUserInAllUserAssignedGroup": null,
+    "taskSource": {
+        "sourceName": "Maestro",
+        "sourceId": "03f715ec-a31d-4556-b5ef-2d0bed034b3f",
+        "jobId": "03f715ec-a31d-4556-b5ef-2d0bed034b3f",
+        "taskSourceMetadata": {
+            "instanceId": "03f715ec-a31d-4556-b5ef-2d0bed034b3f",
+            "runId": "2b4f5f67-9946-4c87-a15e-c92eba0e4d6a",
+            "traceId": "03f715eca31d4556b5ef2d0bed034b3f"
+        }
+    },
+    "processingTime": null,
+    "title": "\"Test\"",
+    "type": "AppTask",
+    "priority": "Medium",
+    "assignedToUserId": null,
+    "organizationUnitId": 1082852,
+    "externalTag": null,
+    "creatorJobKey": "03f715ec-a31d-4556-b5ef-2d0bed034b3f",
+    "waitJobKey": null,
+    "lastAssignedTime": null,
+    "completionTime": null,
+    "parentOperationId": null,
+    "key": "746b8156-e91d-4532-840a-70e23ce5e180",
+    "taskSchemaKey": null,
+    "fpsContext": null,
+    "isDeleted": false,
+    "deleterUserId": null,
+    "deletionTime": null,
+    "lastModificationTime": null,
+    "lastModifierUserId": null,
+    "creationTime": "2026-05-06T23:30:12.947Z",
+    "creatorUserId": 955627,
+    "id": 10697589
+}
