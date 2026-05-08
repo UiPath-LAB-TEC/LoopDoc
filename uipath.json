@@ -1,0 +1,8 @@
+{
+  "scope": "OR.Administration",
+  "clientId": "c04d69c7-494c-4e90-a61e-f5e170bf57be",
+  "orgName": "uipathstgss_updated",
+  "tenantName": "Growth",
+  "baseUrl": "https://staging.api.uipath.com",
+  "redirectUri": "https://staging.uipath.com/uipathstgss_updated/Growth/actions_"
+}
