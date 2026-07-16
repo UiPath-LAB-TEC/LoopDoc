@@ -1,0 +1,49 @@
+{
+  "inputs": {
+    "type": "object",
+    "properties": {
+      "contentValidationData": {
+        "type": "object",
+        "required": true,
+        "description": "UiPath Document Understanding ContentValidationData payload."
+      }
+    }
+  },
+  "outputs": {
+    "type": "object",
+    "properties": {
+      "documentId": {
+        "type": "string",
+        "required": true,
+        "description": "Reviewed document identifier."
+      },
+      "validatedExtractionResultsPath": {
+        "type": "string",
+        "required": true,
+        "description": "UiPath bucket path where LoopDoc wrote validated extraction results."
+      },
+      "reviewSummary": {
+        "type": "object",
+        "required": true,
+        "description": "LoopDoc review counts and submission metadata."
+      },
+      "reviewStatus": {
+        "type": "string",
+        "required": true,
+        "description": "Review completion status."
+      }
+    }
+  },
+  "inOuts": {
+    "type": "object",
+    "properties": {}
+  },
+  "outcomes": {
+    "type": "object",
+    "properties": {
+      "Submit": {
+        "type": "string"
+      }
+    }
+  }
+}

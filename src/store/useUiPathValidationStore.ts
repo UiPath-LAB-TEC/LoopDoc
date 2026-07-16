@@ -1,0 +1,217 @@
+import { create } from 'zustand';
+import { normalizeSdkExtractionResult } from '@/lib/adapters/uipath/sdkNormalize';
+import { normalizeDocumentTokens } from '@/lib/documentTokens';
+import { toValidatedExtractionResult } from '@/lib/adapters/uipath';
+import {
+  completeActionTask,
+  detectActionRuntime,
+  loadActionTask,
+  type UiPathActionTask,
+  type UiPathActionOutputs,
+} from '@/lib/uipath/actionRuntime';
+import { assertContentValidationData, type ContentValidationData } from '@/lib/uipath/contentValidationData';
+import { setUiPathReadOnly } from '@/lib/uipath/readOnly';
+import {
+  getBucketClient,
+  loadValidationArtifacts,
+  uploadValidatedExtractionResult,
+  type ExtractionResult,
+  type LoadedValidationArtifacts,
+} from '@/lib/uipath/validationArtifacts';
+import { useDocumentStore } from './useDocumentStore';
+import type { CanonicalDocument } from '@/types/canonical';
+
+type UiPathValidationMode = 'local' | 'uipath';
+
+interface UiPathValidationStore {
+  /** Current runtime mode. */
+  mode: UiPathValidationMode;
+  /** Action Center task loaded from the host runtime. */
+  actionTask: UiPathActionTask | null;
+  /** UiPath ContentValidationData input. */
+  contentValidationData: ContentValidationData | null;
+  /** Original automatic extraction result used as the patch source. */
+  originalExtractionResult: ExtractionResult | null;
+  /** Downloaded validation artifact metadata and optional auxiliary artifacts. */
+  artifacts: LoadedValidationArtifacts | null;
+  /** True while LoopDoc is loading UiPath task data. */
+  loading: boolean;
+  /** True while LoopDoc is submitting validated output to UiPath. */
+  submitting: boolean;
+  /** True when the Action Center task is read-only. */
+  readOnly: boolean;
+  /** Load-time error message, if any. */
+  error: string | null;
+  /** Submit-time error message, if any. */
+  submitError: string | null;
+  /** Wall-clock timestamp used for action review duration. */
+  reviewStartedAt: number | null;
+  /** Load UiPath artifacts into LoopDoc when running inside Action Center. */
+  activateUiPathTask(): Promise<boolean>;
+  /** Upload reviewed extraction output and complete the action task. */
+  submitUiPathReview(): Promise<void>;
+  /** Clear UiPath integration state. */
+  resetUiPath(): void;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function reviewedSummary(document: CanonicalDocument, activeSeconds: number): Record<string, unknown> {
+  const output = JSON.parse(useDocumentStore.getState().buildValidatedOutput()) as {
+    summary?: Record<string, unknown>;
+  };
+
+  return {
+    ...(output.summary ?? {}),
+    activeSeconds,
+    submittedAt: new Date().toISOString(),
+    documentId: document.documentId,
+  };
+}
+
+/**
+ * Stores UiPath Action Center validation task state separately from local demo queue state.
+ */
+export const useUiPathValidationStore = create<UiPathValidationStore>((set, get) => ({
+  mode: 'local',
+  actionTask: null,
+  contentValidationData: null,
+  originalExtractionResult: null,
+  artifacts: null,
+  loading: false,
+  submitting: false,
+  readOnly: false,
+  error: null,
+  submitError: null,
+  reviewStartedAt: null,
+
+  async activateUiPathTask() {
+    if (!detectActionRuntime()) return false;
+
+    set({
+      mode: 'uipath',
+      loading: true,
+      error: null,
+      submitError: null,
+    });
+
+    try {
+      const actionTask = await loadActionTask();
+      if (!actionTask) {
+        set({ mode: 'local', loading: false });
+        return false;
+      }
+
+      const contentValidationData = assertContentValidationData(actionTask.contentValidationData);
+      const buckets = await getBucketClient();
+      const artifacts = await loadValidationArtifacts(contentValidationData, buckets);
+      const canonicalDocument = normalizeSdkExtractionResult(artifacts.extractionResult, {
+        taxonomy: artifacts.taxonomy,
+      });
+
+      setUiPathReadOnly(actionTask.readOnly);
+      useDocumentStore.getState().loadCanonicalDocument(canonicalDocument, {
+        vendorId: 'uipath',
+        vendorName: 'UiPath Document Understanding',
+        rawJson: artifacts.extractionResult,
+      });
+      useDocumentStore
+        .getState()
+        .loadDocumentTokens(normalizeDocumentTokens(artifacts.documentObjectModel));
+
+      if (artifacts.documentMediaUrl && artifacts.documentMediaType) {
+        useDocumentStore.getState().setMedia(artifacts.documentMediaUrl, artifacts.documentMediaType);
+      } else {
+        useDocumentStore.getState().clearMedia();
+      }
+
+      set({
+        mode: 'uipath',
+        actionTask,
+        contentValidationData,
+        originalExtractionResult: artifacts.extractionResult,
+        artifacts,
+        loading: false,
+        readOnly: actionTask.readOnly,
+        reviewStartedAt: Date.now(),
+      });
+      return true;
+    } catch (error) {
+      set({
+        loading: false,
+        error: errorMessage(error),
+      });
+      return true;
+    }
+  },
+
+  async submitUiPathReview() {
+    const {
+      actionTask,
+      contentValidationData,
+      originalExtractionResult,
+      artifacts,
+      readOnly,
+      reviewStartedAt,
+    } = get();
+    const document = useDocumentStore.getState().document;
+
+    if (readOnly) throw new Error('This UiPath action task is read-only.');
+    if (!contentValidationData || !originalExtractionResult || !artifacts || !document) {
+      throw new Error('UiPath validation state is not ready to submit.');
+    }
+
+    set({ submitting: true, submitError: null });
+
+    try {
+      const buckets = await getBucketClient();
+      const validatedExtractionResult = toValidatedExtractionResult(originalExtractionResult, document);
+      const outputPath = await uploadValidatedExtractionResult(
+        contentValidationData,
+        buckets,
+        validatedExtractionResult,
+        artifacts.extractionArtifact
+      );
+      const activeSeconds = reviewStartedAt
+        ? Math.round((Date.now() - reviewStartedAt) / 1000)
+        : 0;
+      const outputs: UiPathActionOutputs = {
+        documentId: document.documentId,
+        validatedExtractionResultsPath: outputPath,
+        reviewSummary: reviewedSummary(document, activeSeconds),
+        reviewStatus: 'completed',
+      };
+
+      await completeActionTask('Submit', outputs, undefined, {
+        taskId: actionTask?.id,
+        folderId: contentValidationData.folderId,
+      });
+      set({ submitting: false });
+    } catch (error) {
+      set({
+        submitting: false,
+        submitError: errorMessage(error),
+      });
+      throw error;
+    }
+  },
+
+  resetUiPath() {
+    setUiPathReadOnly(false);
+    set({
+      mode: 'local',
+      actionTask: null,
+      contentValidationData: null,
+      originalExtractionResult: null,
+      artifacts: null,
+      loading: false,
+      submitting: false,
+      readOnly: false,
+      error: null,
+      submitError: null,
+      reviewStartedAt: null,
+    });
+  },
+}));
