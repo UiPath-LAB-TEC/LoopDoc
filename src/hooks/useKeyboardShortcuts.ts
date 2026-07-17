@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react';
 import { useDocumentStore } from '@/store/useDocumentStore';
+import { routeGroupKeyDown } from '@/lib/groupKeyboard';
 
 function isTyping(e: KeyboardEvent): boolean {
   const target = e.target as HTMLElement;
@@ -17,6 +18,8 @@ export function useKeyboardShortcuts() {
   const activeRuleId = useDocumentStore((s) => s.activeRuleId);
   const activeFieldId = useDocumentStore((s) => s.activeFieldId);
   const activeCell = useDocumentStore((s) => s.activeCell);
+  const activeGroupComponentId = useDocumentStore((s) => s.activeGroupComponentId);
+  const groupContext = useDocumentStore((s) => s.groupContext);
   const currentPage = useDocumentStore((s) => s.currentPage);
   const tokenSelection = useDocumentStore((s) => s.tokenSelection);
   const showOnlyLowConfidence = useDocumentStore((s) => s.showOnlyLowConfidence);
@@ -34,6 +37,11 @@ export function useKeyboardShortcuts() {
   const verifyTableRow = useDocumentStore((s) => s.verifyTableRow);
   const markTableCellMissing = useDocumentStore((s) => s.markTableCellMissing);
   const restoreTableCellOriginal = useDocumentStore((s) => s.restoreTableCellOriginal);
+  const verifyGroupComponent = useDocumentStore((s) => s.verifyGroupComponent);
+  const verifyGroupOccurrence = useDocumentStore((s) => s.verifyGroupOccurrence);
+  const markGroupComponentMissing = useDocumentStore((s) => s.markGroupComponentMissing);
+  const restoreGroupComponentOriginal = useDocumentStore((s) => s.restoreGroupComponentOriginal);
+  const exitGroupContext = useDocumentStore((s) => s.exitGroupContext);
   const advanceToNextReviewTarget = useDocumentStore((s) => s.advanceToNextReviewTarget);
   const advanceToPrevReviewTarget = useDocumentStore((s) => s.advanceToPrevReviewTarget);
   const clearTokenSelection = useDocumentStore((s) => s.clearTokenSelection);
@@ -42,14 +50,43 @@ export function useKeyboardShortcuts() {
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (!document) return;
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') return;
 
       const pageCount = document.pageCount ?? 1;
       const hasTokenSelection = tokenSelection.tokenIds.length > 0 || Boolean(tokenSelection.bbox);
 
-      // Escape always clears the active review item, even from inputs
+      // Escape always clears the active review item, even from inputs.
       if (e.key === 'Escape') {
-        if (hasTokenSelection) {
+        if (activeGroupComponentId || groupContext.length > 0) {
+          if (routeGroupKeyDown(e, {
+            componentId: activeGroupComponentId,
+            occurrenceId: groupContext.at(-1)?.occurrenceId ?? null,
+            hasTokenSelection: tokenSelection.tokenIds.length > 0,
+            hasGroupContext: groupContext.length > 0,
+          }, {
+            verifyComponent: verifyGroupComponent,
+            verifyOccurrence: verifyGroupOccurrence,
+            next: advanceToNextReviewTarget,
+            previous: advanceToPrevReviewTarget,
+            clearTokenSelection,
+            exit: exitGroupContext,
+            markMissing: (advance) => {
+              if (!activeGroupComponentId) return;
+              markGroupComponentMissing(activeGroupComponentId);
+              if (advance) advanceToNextReviewTarget();
+            },
+            restore: () => {
+              if (activeGroupComponentId) restoreGroupComponentOriginal(activeGroupComponentId);
+            },
+            applyAttribution: applyTokenSelectionToActiveTarget,
+          }) === 'handled') return;
+        }
+        if (tokenSelection.tokenIds.length > 0) {
           clearTokenSelection();
+          return;
+        }
+        if (groupContext.length > 0) {
+          exitGroupContext();
           return;
         }
         setActiveRule(null);
@@ -61,12 +98,34 @@ export function useKeyboardShortcuts() {
       // All other shortcuts are blocked when typing in an input
       if (isTyping(e)) return;
 
+      if (activeGroupComponentId && routeGroupKeyDown(e, {
+        componentId: activeGroupComponentId,
+        occurrenceId: groupContext.at(-1)?.occurrenceId ?? null,
+        hasTokenSelection: tokenSelection.tokenIds.length > 0,
+        hasGroupContext: groupContext.length > 0,
+      }, {
+        verifyComponent: verifyGroupComponent,
+        verifyOccurrence: verifyGroupOccurrence,
+        next: advanceToNextReviewTarget,
+        previous: advanceToPrevReviewTarget,
+        clearTokenSelection,
+        exit: exitGroupContext,
+        markMissing: (advance) => {
+          markGroupComponentMissing(activeGroupComponentId);
+          if (advance) advanceToNextReviewTarget();
+        },
+        restore: () => restoreGroupComponentOriginal(activeGroupComponentId),
+        applyAttribution: applyTokenSelectionToActiveTarget,
+      }) === 'handled') return;
+
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
         if (activeFieldId) {
           restoreFieldOriginal(activeFieldId);
         } else if (activeCell) {
           restoreTableCellOriginal(activeCell.tableId, activeCell.rowIndex, activeCell.colIndex);
+        } else if (activeGroupComponentId) {
+          restoreGroupComponentOriginal(activeGroupComponentId);
         }
         return;
       }
@@ -116,6 +175,9 @@ export function useKeyboardShortcuts() {
           } else if (activeCell) {
             markTableCellMissing(activeCell.tableId, activeCell.rowIndex, activeCell.colIndex);
             if (e.shiftKey) advanceToNextReviewTarget();
+          } else if (activeGroupComponentId) {
+            markGroupComponentMissing(activeGroupComponentId);
+            if (e.shiftKey) advanceToNextReviewTarget();
           }
           break;
 
@@ -142,6 +204,8 @@ export function useKeyboardShortcuts() {
     activeRuleId,
     activeFieldId,
     activeCell,
+    activeGroupComponentId,
+    groupContext,
     currentPage,
     tokenSelection,
     showOnlyLowConfidence,
@@ -158,6 +222,11 @@ export function useKeyboardShortcuts() {
     verifyTableRow,
     markTableCellMissing,
     restoreTableCellOriginal,
+    verifyGroupComponent,
+    verifyGroupOccurrence,
+    markGroupComponentMissing,
+    restoreGroupComponentOriginal,
+    exitGroupContext,
     advanceToNextReviewTarget,
     advanceToPrevReviewTarget,
     clearTokenSelection,

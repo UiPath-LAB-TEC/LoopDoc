@@ -12,11 +12,12 @@ import { useActiveTimer } from '@/hooks/useActiveTimer';
 import { cn, confidenceLevel } from '@/lib/utils';
 import SettingsPanel from '@/components/settings/SettingsPanel';
 import { isReviewableTableCell } from '@/lib/reviewProfile';
+import { findFieldGroup, findGroupComponent, findGroupOccurrence, groupComponentLabel, groupDescendantComponents } from '@/lib/fieldGroups';
 import SplitPane from '@/components/layout/SplitPane';
 import DocumentViewer from '@/components/viewer/DocumentViewer';
 import ExtractionPanel from '@/components/panel/ExtractionPanel';
 import TableGrid from '@/components/table/TableGrid';
-import type { CanonicalTable, CanonicalTableCell } from '@/types/canonical';
+import type { CanonicalDocument, CanonicalGroupComponent, CanonicalTable, CanonicalTableCell, ProjectionWarning } from '@/types/canonical';
 
 function formatTime(seconds: number): string {
   if (seconds < 60) return `${Math.round(seconds)}s`;
@@ -66,6 +67,11 @@ function tableReviewCells(document: NonNullable<ReturnType<typeof useDocumentSto
   );
 }
 
+/** Returns whether a group descendant can participate in review accounting. */
+function isReviewableGroupDescendant(component: CanonicalGroupComponent): boolean {
+  return component.valuesCollection?.canMutate !== false;
+}
+
 function tableIsVerified(
   document: NonNullable<ReturnType<typeof useDocumentStore.getState>['document']>,
   table: CanonicalTable
@@ -83,6 +89,23 @@ function tableNeedsReview(
 
 function pluralize(count: number, singular: string, plural = `${singular}s`): string {
   return `${count} ${count === 1 ? singular : plural}`;
+}
+
+/** Returns available group hierarchy context for a non-blocking projection warning. */
+function projectionWarningContext(document: CanonicalDocument, warning: ProjectionWarning): string {
+  const component = warning.componentId ? findGroupComponent(document, warning.componentId) : null;
+  const occurrence = warning.occurrenceId ? findGroupOccurrence(document, warning.occurrenceId) : null;
+  const group = warning.groupId
+    ? findFieldGroup(document, warning.groupId)
+    : occurrence
+      ? findFieldGroup(document, occurrence.groupId)
+      : null;
+  const context: string[] = [];
+
+  if (group) context.push(group.name);
+  if (group && occurrence) context.push(`occurrence ${group.occurrences.indexOf(occurrence) + 1}`);
+  if (component) context.push(groupComponentLabel(document, component.id) ?? component.name);
+  return context.join(' · ') || 'Document';
 }
 
 export default function ReviewPage() {
@@ -143,6 +166,74 @@ export default function ReviewPage() {
     if (completed.length === 0) return null;
     return completed.reduce((sum, task) => sum + task.activeSeconds, 0) / completed.length;
   }, [tasks]);
+  const reviewSummary = useMemo(() => {
+    if (!document) {
+      return {
+        reviewQueueTotal: 0,
+        unconfirmedFieldCount: 0,
+        unconfirmedCellCount: 0,
+        unconfirmedSubmitCount: 0,
+        totalReviewable: 0,
+        verifiedReviewableCount: 0,
+      };
+    }
+
+    const groupComponents = (document.fieldGroups ?? [])
+      .flatMap((group) => group.occurrences.flatMap(groupDescendantComponents))
+      .filter(isReviewableGroupDescendant);
+    const reviewQueueFields = document.fields.filter(
+      (field) => !field.verified && (field.isMissing || confidenceLevel(field.confidence, thresholds) !== 'high')
+    );
+    const reviewQueueGroupComponents = groupComponents.filter(
+      (component) => !component.verified && (component.isMissing || confidenceLevel(component.confidence, thresholds) !== 'high')
+    );
+    const reviewQueueCells = document.tables.flatMap((table) =>
+      table.rows.flatMap((row, rowIndex) =>
+        row.cells
+          .map((cell, colIndex) => ({ cell, tableId: table.id, rowIndex, colIndex }))
+          .filter(
+            ({ cell, colIndex }) =>
+              isReviewableTableCell(document, table.id, colIndex) &&
+              !cell.verified &&
+              (cell.isMissing || confidenceLevel(cell.confidence, thresholds) !== 'high')
+          )
+      )
+    );
+    const allReviewableFields = document.fields.filter(
+      (field) => field.isMissing || confidenceLevel(field.confidence, thresholds) !== 'high'
+    );
+    const allReviewableCells = document.tables.flatMap((table) =>
+      table.rows.flatMap((row) =>
+        row.cells
+          .map((cell, colIndex) => ({ cell, colIndex }))
+          .filter(({ colIndex }) => isReviewableTableCell(document, table.id, colIndex))
+      )
+    );
+    const allReviewableGroupComponents = groupComponents.filter(
+      (component) => component.isMissing || confidenceLevel(component.confidence, thresholds) !== 'high'
+    );
+    const verifiedReviewableCount =
+      allReviewableFields.filter((field) => field.verified).length +
+      allReviewableGroupComponents.filter((component) => component.verified).length +
+      allReviewableCells.filter(({ cell }) => cell.verified).length;
+    const unconfirmedFieldCount = document.fields.filter((field) => !field.verified).length;
+    const unconfirmedCellCount = document.tables.reduce(
+      (sum, table) =>
+        sum + table.rows.reduce(
+          (rowSum, row) => rowSum + row.cells.filter((cell) => !cell.verified).length,
+          0
+        ),
+      0
+    );
+    return {
+      reviewQueueTotal: reviewQueueFields.length + reviewQueueGroupComponents.length + reviewQueueCells.length,
+      unconfirmedFieldCount,
+      unconfirmedCellCount,
+      unconfirmedSubmitCount: unconfirmedFieldCount + groupComponents.filter((component) => !component.verified).length + unconfirmedCellCount,
+      totalReviewable: allReviewableFields.length + allReviewableGroupComponents.length + allReviewableCells.length,
+      verifiedReviewableCount,
+    };
+  }, [document, thresholds]);
 
   useKeyboardShortcuts();
   const activeTimerRunning = useActiveTimer(isUiPathMode ? null : activeTaskId);
@@ -186,52 +277,15 @@ export default function ReviewPage() {
   const reviewableTasks = isUiPathMode ? [] : tasks.filter((t) => t.status !== 'completed');
   const activeIndex = reviewableTasks.findIndex((t) => t.id === activeTaskId);
   const hasTables = document.tables.length > 0;
-  const outstandingTableCount = document.tables.filter((table) => tableNeedsReview(document, table)).length;
-  const reviewQueueFields = document.fields.filter(
-    (field) =>
-      !field.verified && (field.isMissing || confidenceLevel(field.confidence, thresholds) !== 'high')
-  );
-  const outstandingFieldCount = reviewQueueFields.length;
-  const reviewQueueCells = document.tables.flatMap((table) =>
-    table.rows.flatMap((row, rowIndex) =>
-      row.cells
-        .map((cell, colIndex) => ({ cell, tableId: table.id, rowIndex, colIndex }))
-        .filter(
-          ({ cell, colIndex }) =>
-            isReviewableTableCell(document, table.id, colIndex) &&
-            !cell.verified &&
-            (cell.isMissing || confidenceLevel(cell.confidence, thresholds) !== 'high')
-        )
-    )
-  );
-  const reviewQueueTotal = reviewQueueFields.length + reviewQueueCells.length;
-  const unconfirmedFieldCount = document.fields.filter((field) => !field.verified).length;
-  const unconfirmedCellCount = document.tables.reduce(
-    (sum, table) =>
-      sum +
-      table.rows.reduce(
-        (rowSum, row) => rowSum + row.cells.filter((cell) => !cell.verified).length,
-        0
-      ),
-    0
-  );
-  const unconfirmedSubmitCount = unconfirmedFieldCount + unconfirmedCellCount;
-
-  // Progress display: count ALL reviewable items (verified + unverified) for a stable denominator
-  const allReviewableFields = document.fields.filter(
-    (field) => field.isMissing || confidenceLevel(field.confidence, thresholds) !== 'high'
-  );
-  const allReviewableCells = document.tables.flatMap((table) =>
-    table.rows.flatMap((row) =>
-      row.cells
-        .map((cell, colIndex) => ({ cell, colIndex }))
-        .filter(({ colIndex }) => isReviewableTableCell(document, table.id, colIndex))
-    )
-  );
-  const totalReviewable = allReviewableFields.length + allReviewableCells.length;
-  const verifiedReviewableCount =
-    allReviewableFields.filter((f) => f.verified).length +
-    allReviewableCells.filter(({ cell }) => cell.verified).length;
+  const warnings = document.warnings ?? [];
+  const {
+    reviewQueueTotal,
+    unconfirmedFieldCount,
+    unconfirmedCellCount,
+    unconfirmedSubmitCount,
+    totalReviewable,
+    verifiedReviewableCount,
+  } = reviewSummary;
   const reviewProgressPosition = Math.min(verifiedReviewableCount + 1, totalReviewable);
   const reviewProgressPercent =
     totalReviewable === 0 ? 100 : Math.round((verifiedReviewableCount / totalReviewable) * 100);
@@ -251,9 +305,11 @@ export default function ReviewPage() {
     : 'elapsed';
 
   function switchToTask(task: typeof tasks[number]) {
+    useDocumentStore.getState().commitAllGroupComponentDrafts();
     if (!task || task.status === 'completed') return;
+    const currentDocument = useDocumentStore.getState().document;
     // Save current state before switching
-    if (activeTaskId && document) saveTaskState(activeTaskId, document);
+    if (activeTaskId && currentDocument) saveTaskState(activeTaskId, currentDocument);
     if (!task.assignedTo) claimTask(task.id);
     setActiveTask(task.id, { resetActiveTime: task.status === 'pending' });
     if (task.documentState) loadFromTaskState(task.documentState);
@@ -275,6 +331,7 @@ export default function ReviewPage() {
   }
 
   const handleExport = () => {
+    useDocumentStore.getState().commitAllGroupComponentDrafts();
     const json = exportCanonicalJson();
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -286,8 +343,24 @@ export default function ReviewPage() {
   };
 
   async function submitReview({ skipUnconfirmedGuard = false }: SubmitReviewOptions = {}) {
+    useDocumentStore.getState().commitAllGroupComponentDrafts();
     if (submitted || uiPathSubmitting || uiPathReadOnly) return;
-    if (!skipUnconfirmedGuard && unconfirmedSubmitCount > 0) {
+    const currentDocument = useDocumentStore.getState().document;
+    const currentUnconfirmedSubmitCount = currentDocument
+      ? currentDocument.fields.filter((field) => !field.verified).length +
+        (currentDocument.fieldGroups ?? [])
+          .flatMap((group) => group.occurrences.flatMap(groupDescendantComponents))
+          .filter(isReviewableGroupDescendant)
+          .filter((component) => !component.verified).length +
+        currentDocument.tables.reduce(
+          (sum, table) => sum + table.rows.reduce(
+            (rowSum, row) => rowSum + row.cells.filter((cell) => !cell.verified).length,
+            0
+          ),
+          0
+        )
+      : 0;
+    if (!skipUnconfirmedGuard && currentUnconfirmedSubmitCount > 0) {
       setShowAutoConfirmSubmit(true);
       return;
     }
@@ -302,8 +375,6 @@ export default function ReviewPage() {
       }
       return;
     }
-
-    const currentDocument = useDocumentStore.getState().document;
 
     // Save current state first
     if (activeTaskId && currentDocument) saveTaskState(activeTaskId, currentDocument);
@@ -344,12 +415,15 @@ export default function ReviewPage() {
   }
 
   const handleBackToQueue = () => {
+    useDocumentStore.getState().commitAllGroupComponentDrafts();
     if (isUiPathMode) return;
-    if (activeTaskId && document) saveTaskState(activeTaskId, document);
+    const currentDocument = useDocumentStore.getState().document;
+    if (activeTaskId && currentDocument) saveTaskState(activeTaskId, currentDocument);
     router.push('/');
   };
 
   const handleReset = () => {
+    useDocumentStore.getState().commitAllGroupComponentDrafts();
     resetUiPath();
     reset();
     router.push('/');
@@ -551,6 +625,23 @@ export default function ReviewPage() {
         {uiPathSubmitError && (
           <div className="mb-2 rounded-md border border-[color:var(--workspace-danger-border)] bg-[var(--workspace-danger-soft)] px-3 py-2 text-xs text-[var(--workspace-danger-text)]">
             {uiPathSubmitError}
+          </div>
+        )}
+        {warnings.length > 0 && (
+          <div
+            role="status"
+            aria-label={`${warnings.length} non-blocking projection warning${warnings.length !== 1 ? 's' : ''}`}
+            className="mb-2 rounded-md border border-[color:var(--workspace-warning-border)] bg-[var(--workspace-warning-soft)] px-3 py-2 text-xs text-[var(--workspace-warning-text)]"
+          >
+            <div className="mb-1 font-medium">
+              {warnings.length} projection warning{warnings.length !== 1 ? 's' : ''} — review and submission remain available
+            </div>
+            <ul className="review-scroll max-h-20 space-y-0.5 overflow-y-auto" aria-label="Projection warning details">
+              {warnings.map((warning) => {
+                const context = projectionWarningContext(document, warning);
+                return <li key={warning.id} title={`${context}: ${warning.message}`}>{context}: {warning.message}</li>;
+              })}
+            </ul>
           </div>
         )}
         <div className="flex-1 min-h-0 overflow-hidden">

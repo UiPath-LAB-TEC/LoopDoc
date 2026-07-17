@@ -47,10 +47,46 @@ test('normalizes PascalCase UiPath DOM word boxes into document tokens', () => {
       text: 'Invoice',
       bbox: { page: 0, x: 0.1, y: 0.1, w: 0.2, h: 0.02 },
       indexInText: 5,
+      textLength: 7,
+      sourcePageWidth: 800,
+      sourcePageHeight: 1000,
+      sourceBoxes: [[100, 80, 160, 20]],
       visualLineNumber: 2,
       ocrConfidence: 0.98,
     },
   ]);
+});
+
+test('retains exact UiPath source geometry needed for group re-attribution', () => {
+  const { normalizeDocumentTokens } = loadDocumentTokensModule();
+
+  const [token] = normalizeDocumentTokens({
+    pages: [{
+      pageIndex: 3,
+      size: [612, 792],
+      sections: [{ wordGroups: [{ words: [{
+        text: 'PO-42',
+        box: [120, 48, 80, 16],
+        indexInText: 91,
+      }] }]}],
+    }],
+  });
+
+  assert.deepEqual(plain({
+    page: token.page,
+    pageWidth: token.sourcePageWidth,
+    pageHeight: token.sourcePageHeight,
+    textStartIndex: token.indexInText,
+    textLength: token.textLength,
+    boxes: token.sourceBoxes,
+  }), {
+    page: 3,
+    pageWidth: 612,
+    pageHeight: 792,
+    textStartIndex: 91,
+    textLength: 5,
+    boxes: [[120, 48, 80, 16]],
+  });
 });
 
 test('normalizes UiPath DOM page sizes stored as [x, y, width, height]', () => {
@@ -119,6 +155,19 @@ test('normalizes SDK/camelCase DOM shape and ignores unusable pages and boxes', 
   assert.equal(tokens.length, 1);
   assert.equal(tokens[0].text, 'Alpha');
   assert.deepEqual(plain(tokens[0].bbox), { page: 1, x: 0.1, y: 0.1, w: 0.15, h: 0.025 });
+});
+
+test('rejects invalid DOM page indexes, origins, and extents without discarding valid sibling tokens', () => {
+  const { normalizeDocumentTokens } = loadDocumentTokensModule();
+  const tokens = normalizeDocumentTokens({ pages: [{ pageIndex: -1, size: [100, 100], sections: [{ wordGroups: [{ words: [{ text: 'bad-page', box: [1, 1, 2, 2] }] }] }] }, {
+    pageIndex: 0, size: [100, 100], sections: [{ wordGroups: [{ words: [
+      { text: 'negative-origin', box: [-1, 1, 2, 2] },
+      { text: 'outside', box: [90, 90, 20, 20] },
+      { text: 'valid', box: [10, 20, 30, 10] },
+    ] }] }],
+  }] });
+
+  assert.deepEqual(plain(tokens.map((token) => token.text)), ['valid']);
 });
 
 test('selects only current-page tokens whose boxes intersect the drag rectangle', () => {

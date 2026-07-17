@@ -4,6 +4,9 @@ import type {
   CanonicalDocument,
   CanonicalField,
   CanonicalFieldValue,
+  CanonicalFieldGroup,
+  CanonicalGroupComponent,
+  CanonicalTokenReference,
   CanonicalTableCell,
   DocumentToken,
   DocumentTokenSelection,
@@ -16,6 +19,22 @@ import { isReviewableTableCell } from '@/lib/reviewProfile';
 import { businessRuleNeedsReview } from '@/lib/businessRules';
 import { isUiPathReadOnly } from '@/lib/uipath/readOnly';
 import { assembleTokenSelectionText, selectedTokensById } from '@/lib/documentTokens';
+import {
+  deriveGroupConfirmation,
+  findFieldGroup,
+  findFieldGroupRoute,
+  findGroupComponent,
+  findGroupComponentRoute,
+  findGroupOccurrence,
+  groupDescendantComponents,
+  allGroupReviewTargets,
+  canMutateGroupComponent,
+  eligibleGroupReviewTargets,
+  instantiateGroupOccurrence,
+  isGroupComponentVisible,
+  mapGroupBranch,
+  verifyUnchangedOccurrence,
+} from '@/lib/fieldGroups';
 import { useReviewPreferencesStore } from './useReviewPreferencesStore';
 
 interface ActiveCell {
@@ -59,7 +78,14 @@ interface ReviewCellTarget {
   order: number;
 }
 
-type ReviewTarget = ReviewRuleTarget | ReviewFieldTarget | ReviewCellTarget;
+interface ReviewGroupComponentTarget {
+  kind: 'group-component';
+  componentId: string;
+  route: import('@/types/canonical').GroupContextFrame[];
+  order: number;
+}
+
+type ReviewTarget = ReviewRuleTarget | ReviewFieldTarget | ReviewCellTarget | ReviewGroupComponentTarget;
 type ActionableBusinessRuleTarget = Extract<BusinessRuleRelatedTarget, { kind: 'field' | 'cell' }>;
 
 interface OrderedTableCellTarget {
@@ -87,6 +113,8 @@ interface DocumentStore {
   activeFieldId: string | null;
   activeCell: ActiveCell | null;
   activeRuleId: string | null;
+  activeGroupComponentId: string | null;
+  groupContext: import('@/types/canonical').GroupContextFrame[];
   activeBusinessRuleValidation: BusinessRuleValidationContext | null;
   focusRequestId: number;
   /** UI-only OCR tokens from the document object model. */
@@ -98,6 +126,8 @@ interface DocumentStore {
   showOnlyLowConfidence: boolean;
   /** Fields with confidence below this threshold are "needs review" */
   confidenceThreshold: number;
+  /** UI-only pending group-component values, keyed by stable component ID. */
+  groupComponentDrafts: Record<string, string>;
 
   // ── Actions ─────────────────────────────────────────────────────────────
   loadJson(raw: unknown): void;
@@ -116,6 +146,10 @@ interface DocumentStore {
   setActiveField(fieldId: string | null): void;
   setActiveCell(cell: ActiveCell | null): void;
   setActiveRule(ruleId: string | null): void;
+  openGroupOccurrence(groupId: string, occurrenceId: string): void;
+  openNestedGroup(groupId: string, occurrenceId: string): void;
+  exitGroupContext(): void;
+  setActiveGroupComponent(componentId: string | null): void;
   setActiveBusinessRuleTarget(ruleId: string, target: BusinessRuleRelatedTarget): void;
   setCurrentPage(page: number): void;
   /** Load UI-only OCR tokens for document word selection. */
@@ -132,19 +166,41 @@ interface DocumentStore {
   updateFieldValue(fieldId: string, value: string): void;
   markFieldMissing(fieldId: string): void;
   restoreFieldOriginal(fieldId: string): void;
+  verifyGroupComponent(componentId: string): void;
+  verifyGroupOccurrence(occurrenceId: string): void;
+  updateGroupComponentValue(componentId: string, value: string): void;
+  /** Set a UI-only pending value for one group component. */
+  setGroupComponentDraft(componentId: string, value: string): void;
+  /** Remove a UI-only pending value for one group component. */
+  clearGroupComponentDraft(componentId: string): void;
+  /** Apply one pending group-component value to canonical state when it changed. */
+  commitGroupComponentDraft(componentId: string): void;
+  /** Apply all pending group-component values to canonical state when they changed. */
+  commitAllGroupComponentDrafts(): void;
+  markGroupComponentMissing(componentId: string): void;
+  restoreGroupComponentOriginal(componentId: string): void;
+  updateGroupComponentAttribution(componentId: string, value: string, bboxes: NormalizedBBox[], attribution: CanonicalTokenReference[]): void;
+  addGroupOccurrence(groupId: string): string | null;
+  deleteGroupOccurrence(groupId: string, occurrenceId: string): void;
   renameTableColumn(tableId: string, columnId: string, name: string): void;
   verifyTableCell(tableId: string, rowIndex: number, colIndex: number): void;
   verifyTableRow(tableId: string, rowIndex: number): void;
   updateTableCellValue(tableId: string, rowIndex: number, colIndex: number, value: string): void;
   /** Replace a field value and its bbox attribution from selected document words. */
-  updateFieldAttribution(fieldId: string, value: string, bboxes: NormalizedBBox[]): void;
+  updateFieldAttribution(
+    fieldId: string,
+    value: string,
+    bboxes: NormalizedBBox[],
+    attribution?: CanonicalTokenReference[]
+  ): void;
   /** Replace a table-cell value and its bbox attribution from selected document words. */
   updateTableCellAttribution(
     tableId: string,
     rowIndex: number,
     colIndex: number,
     value: string,
-    bboxes: NormalizedBBox[]
+    bboxes: NormalizedBBox[],
+    attribution?: CanonicalTokenReference[]
   ): void;
   /** Apply the selected OCR tokens to the active field or table cell. */
   applyTokenSelectionToActiveTarget(): boolean;
@@ -296,6 +352,8 @@ function selectionForBusinessRuleTarget(
       activeRuleId: null,
       activeFieldId: target.fieldId,
       activeCell: null,
+      activeGroupComponentId: null,
+      groupContext: [],
       activeBusinessRuleValidation: context,
     };
   }
@@ -309,6 +367,8 @@ function selectionForBusinessRuleTarget(
       activeRuleId: null,
       activeFieldId: null,
       activeCell,
+      activeGroupComponentId: null,
+      groupContext: [],
       activeBusinessRuleValidation: context,
     };
   }
@@ -429,22 +489,6 @@ function spatialTableCellOrder(document: CanonicalDocument): OrderedTableCellTar
   );
 }
 
-function activeCellOrder(
-  document: CanonicalDocument,
-  activeCell: ActiveCell,
-  spatialOrder: boolean
-): number | null {
-  const orderedCells = spatialOrder ? spatialTableCellOrder(document) : tableCellOrder(document);
-  const cellIndex = orderedCells.findIndex(
-    ({ tableId, rowIndex, colIndex }) =>
-      tableId === activeCell.tableId &&
-      rowIndex === activeCell.rowIndex &&
-      colIndex === activeCell.colIndex
-  );
-
-  return cellIndex >= 0 ? document.fields.length + cellIndex : null;
-}
-
 function businessRuleTargetBbox(
   document: CanonicalDocument,
   target: ActionableBusinessRuleTarget
@@ -484,38 +528,70 @@ function businessRuleReviewTargets(
   return spatialOrder ? spatialBusinessRuleTargetOrder(document, actionableTargets) : actionableTargets;
 }
 
-function buildReviewQueue(document: CanonicalDocument, spatialOrder: boolean): ReviewTarget[] {
+/** Builds every scalar, group, and table review target in one stable coordinate system. */
+function reviewTargetCatalog(
+  document: CanonicalDocument,
+  spatialOrder: boolean
+): ReviewTarget[] {
   const targets: ReviewTarget[] = [];
-  const ruleCount = document.businessRules?.length ?? 0;
 
   document.businessRules?.forEach((rule, index) => {
-    if (businessRuleNeedsReview(rule)) {
-      targets.push({ kind: 'rule', ruleId: rule.id, order: index });
-    }
+    targets.push({ kind: 'rule', ruleId: rule.id, order: index });
   });
 
+  const ruleCount = document.businessRules?.length ?? 0;
   const orderedFields = spatialOrder ? spatialFieldOrder(document.fields) : document.fields;
-
   orderedFields.forEach((field, index) => {
-    if (!field.verified) {
-      targets.push({ kind: 'field', fieldId: field.id, order: ruleCount + index });
-    }
+    targets.push({ kind: 'field', fieldId: field.id, order: ruleCount + index });
+  });
+
+  const allGroupTargets = allGroupReviewTargets(document, { spatialOrder });
+  allGroupTargets.forEach((target) => {
+    targets.push({ ...target, order: ruleCount + orderedFields.length + target.order });
   });
 
   const orderedCells = spatialOrder ? spatialTableCellOrder(document) : tableCellOrder(document);
   orderedCells.forEach(({ tableId, rowIndex, colIndex, cell }, index) => {
-    if (!cell.verified) {
-      targets.push({
-        kind: 'cell',
-        tableId,
-        rowIndex,
-        colIndex,
-        order: ruleCount + orderedFields.length + index,
-      });
-    }
+    targets.push({
+      kind: 'cell',
+      tableId,
+      rowIndex,
+      colIndex,
+      order: ruleCount + orderedFields.length + allGroupTargets.length + index,
+    });
   });
 
   return targets.sort((a, b) => a.order - b.order);
+}
+
+/** Filters the shared target catalog to the current actionable review queue. */
+function buildReviewQueue(
+  document: CanonicalDocument,
+  spatialOrder: boolean,
+  lowConfidenceOnly = useDocumentStore.getState().showOnlyLowConfidence,
+  confidenceThreshold = useDocumentStore.getState().confidenceThreshold
+): ReviewTarget[] {
+  const eligibleGroupIds = new Set(eligibleGroupReviewTargets(
+    document,
+    allGroupReviewTargets(document, { spatialOrder }),
+    { spatialOrder, lowConfidenceOnly, thresholds: groupThresholds(confidenceThreshold) }
+  ).map((target) => target.componentId));
+
+  return reviewTargetCatalog(document, spatialOrder).filter((target) => {
+    if (target.kind === 'rule') {
+      return Boolean(document.businessRules?.find((rule) => rule.id === target.ruleId && businessRuleNeedsReview(rule)));
+    }
+    if (target.kind === 'field') return !document.fields.find((field) => field.id === target.fieldId)?.verified;
+    if (target.kind === 'group-component') return eligibleGroupIds.has(target.componentId);
+    return !document.tables.find((table) => table.id === target.tableId)
+      ?.rows[target.rowIndex]?.cells[target.colIndex]?.verified;
+  });
+}
+
+/** Uses persisted review preferences, retaining the legacy store value as a fallback. */
+function groupThresholds(fallbackHigh: number) {
+  const thresholds = useReviewPreferencesStore.getState().confidenceThresholds;
+  return thresholds ?? { veryLow: 0.5, low: 0.75, high: fallbackHigh };
 }
 
 function activeTargetOrder(
@@ -523,39 +599,33 @@ function activeTargetOrder(
   activeRuleId: string | null,
   activeFieldId: string | null,
   activeCell: ActiveCell | null,
+  activeGroupComponentId: string | null,
   spatialOrder: boolean
 ): number | null {
-  const ruleCount = document.businessRules?.length ?? 0;
-
-  if (activeRuleId) {
-    const ruleIndex = document.businessRules?.findIndex((rule) => rule.id === activeRuleId) ?? -1;
-    return ruleIndex >= 0 ? ruleIndex : null;
-  }
-
-  if (activeFieldId) {
-    const orderedFields = spatialOrder ? spatialFieldOrder(document.fields) : document.fields;
-    const fieldIndex = orderedFields.findIndex((field) => field.id === activeFieldId);
-    return fieldIndex >= 0 ? ruleCount + fieldIndex : null;
-  }
-
-  if (!activeCell) return null;
-
-  const cellOrder = activeCellOrder(document, activeCell, spatialOrder);
-  if (cellOrder === null) return null;
-  return ruleCount + cellOrder;
+  const activeTarget = reviewTargetCatalog(document, spatialOrder).find((target) =>
+    (target.kind === 'rule' && target.ruleId === activeRuleId) ||
+    (target.kind === 'field' && target.fieldId === activeFieldId) ||
+    (target.kind === 'group-component' && target.componentId === activeGroupComponentId) ||
+    (target.kind === 'cell' && activeCell !== null && target.tableId === activeCell.tableId &&
+      target.rowIndex === activeCell.rowIndex && target.colIndex === activeCell.colIndex)
+  );
+  return activeTarget?.order ?? null;
 }
 
 function nextReviewTarget(
   document: CanonicalDocument,
   activeRuleId: string | null,
   activeFieldId: string | null,
-  activeCell: ActiveCell | null
+  activeCell: ActiveCell | null,
+  activeGroupComponentId: string | null,
+  lowConfidenceOnly: boolean,
+  confidenceThreshold: number
 ): ReviewTarget | null {
   const spatialOrder = useReviewPreferencesStore.getState().spatialQueueOrder;
-  const queue = buildReviewQueue(document, spatialOrder);
+  const queue = buildReviewQueue(document, spatialOrder, lowConfidenceOnly, confidenceThreshold);
   if (queue.length === 0) return null;
 
-  const currentOrder = activeTargetOrder(document, activeRuleId, activeFieldId, activeCell, spatialOrder);
+  const currentOrder = activeTargetOrder(document, activeRuleId, activeFieldId, activeCell, activeGroupComponentId, spatialOrder);
   if (currentOrder === null) return queue[0];
 
   return queue.find((target) => target.order > currentOrder) ?? queue[0];
@@ -565,13 +635,16 @@ function prevReviewTarget(
   document: CanonicalDocument,
   activeRuleId: string | null,
   activeFieldId: string | null,
-  activeCell: ActiveCell | null
+  activeCell: ActiveCell | null,
+  activeGroupComponentId: string | null,
+  lowConfidenceOnly: boolean,
+  confidenceThreshold: number
 ): ReviewTarget | null {
   const spatialOrder = useReviewPreferencesStore.getState().spatialQueueOrder;
-  const queue = buildReviewQueue(document, spatialOrder);
+  const queue = buildReviewQueue(document, spatialOrder, lowConfidenceOnly, confidenceThreshold);
   if (queue.length === 0) return null;
 
-  const currentOrder = activeTargetOrder(document, activeRuleId, activeFieldId, activeCell, spatialOrder);
+  const currentOrder = activeTargetOrder(document, activeRuleId, activeFieldId, activeCell, activeGroupComponentId, spatialOrder);
   if (currentOrder === null) return queue[queue.length - 1];
 
   return [...queue].reverse().find((target) => target.order < currentOrder) ?? queue[queue.length - 1];
@@ -583,6 +656,8 @@ function selectionForReviewTarget(document: CanonicalDocument, target: ReviewTar
       activeRuleId: null,
       activeFieldId: null,
       activeCell: null,
+      activeGroupComponentId: null,
+      groupContext: [],
       activeBusinessRuleValidation: null,
     };
   }
@@ -601,6 +676,8 @@ function selectionForReviewTarget(document: CanonicalDocument, target: ReviewTar
       activeRuleId: target.ruleId,
       activeFieldId: null,
       activeCell: null,
+      activeGroupComponentId: null,
+      groupContext: [],
       activeBusinessRuleValidation: null,
     };
   }
@@ -610,7 +687,20 @@ function selectionForReviewTarget(document: CanonicalDocument, target: ReviewTar
       activeRuleId: null,
       activeFieldId: target.fieldId,
       activeCell: null,
+      activeGroupComponentId: null,
+      groupContext: [],
       activeBusinessRuleValidation: null,
+    };
+  }
+
+  if (target.kind === 'group-component') {
+    return {
+      activeRuleId: null,
+      activeFieldId: null,
+      activeCell: null,
+      activeBusinessRuleValidation: null,
+      activeGroupComponentId: target.componentId,
+      groupContext: target.route,
     };
   }
 
@@ -623,6 +713,8 @@ function selectionForReviewTarget(document: CanonicalDocument, target: ReviewTar
       colIndex: target.colIndex,
     },
     activeBusinessRuleValidation: null,
+    activeGroupComponentId: null,
+    groupContext: [],
   };
 }
 
@@ -638,7 +730,7 @@ function canMutateReviewState(): boolean {
 }
 
 function confirmFieldCurrentValue(field: CanonicalField): CanonicalField {
-  const nextField = {
+  const nextField: CanonicalField = {
     ...field,
     verified: true,
     values: field.values.map((value) => ({ ...value, verified: true })),
@@ -706,6 +798,25 @@ function attributionValue(
   return selectedText.trim() || currentValue;
 }
 
+/** Converts selected OCR tokens into the exact UiPath reference geometry. */
+function tokenReferences(tokens: DocumentToken[]): CanonicalTokenReference[] | null {
+  const references = tokens.map((token) => {
+    if (
+      token.sourcePageWidth === undefined || token.sourcePageHeight === undefined ||
+      token.textLength === undefined || !token.sourceBoxes
+    ) return null;
+    return {
+      page: token.page,
+      pageWidth: token.sourcePageWidth,
+      pageHeight: token.sourcePageHeight,
+      textStartIndex: token.indexInText,
+      textLength: token.textLength,
+      boxes: token.sourceBoxes.map((box) => [...box]),
+    };
+  });
+  return references.some((reference) => !reference) ? null : references as CanonicalTokenReference[];
+}
+
 function attributionFieldValue(
   value: string,
   bboxes: NormalizedBBox[],
@@ -730,9 +841,10 @@ function attributionFieldValue(
 function fieldWithAttribution(
   field: CanonicalField,
   value: string,
-  bboxes: NormalizedBBox[]
+  bboxes: NormalizedBBox[],
+  attribution?: CanonicalTokenReference[]
 ): CanonicalField {
-  const nextField = {
+  const nextField: CanonicalField = {
     ...field,
     value,
     displayValue: value,
@@ -740,6 +852,15 @@ function fieldWithAttribution(
     verified: false,
     isMissing: false,
     bboxes: cloneBboxes(bboxes),
+    sourceState: {
+      mutation: 'attribution',
+      ...(attribution ? {
+        attribution: attribution.map((reference) => ({
+          ...reference,
+          boxes: reference.boxes.map((box) => [...box]),
+        })),
+      } : {}),
+    },
     values:
       field.values.length > 0
         ? [
@@ -759,9 +880,10 @@ function fieldWithAttribution(
 function cellWithAttribution(
   cell: CanonicalTableCell,
   value: string,
-  bboxes: NormalizedBBox[]
+  bboxes: NormalizedBBox[],
+  attribution?: CanonicalTokenReference[]
 ): CanonicalTableCell {
-  const nextCell = {
+  const nextCell: CanonicalTableCell = {
     ...cell,
     value,
     displayValue: value,
@@ -769,13 +891,154 @@ function cellWithAttribution(
     verified: false,
     isMissing: false,
     bboxes: cloneBboxes(bboxes),
+    sourceState: {
+      mutation: 'attribution',
+      ...(attribution ? {
+        attribution: attribution.map((reference) => ({
+          ...reference,
+          boxes: reference.boxes.map((box) => [...box]),
+        })),
+      } : {}),
+    },
   };
   delete nextCell.autoVerifiedByBusinessRule;
   delete nextCell.autoVerifiedRuleIds;
   return nextCell;
 }
 
-export const useDocumentStore = create<DocumentStore>((set, get) => ({
+/** Updates one group leaf and derives confirmation only for its top-level branch. */
+function updateGroupLeaf(
+  document: CanonicalDocument,
+  componentId: string,
+  update: (component: CanonicalGroupComponent) => CanonicalGroupComponent
+): CanonicalDocument {
+  const component = findGroupComponent(document, componentId);
+  if (!component || !canMutateGroupComponent(document, componentId)) return document;
+  return mapGroupBranch(document, { componentId }, (node) =>
+    node.kind === 'component' ? update(node) : node
+  );
+}
+
+/** Determines whether a group structure can change through every containing route frame. */
+function canMutateGroupStructure(document: CanonicalDocument, groupId: string): boolean {
+  const group = findFieldGroup(document, groupId);
+  if (!group || group.valuesCollection?.canMutate === false) return false;
+  const route = findFieldGroupRoute(document, groupId);
+  if (!route) return false;
+  const ancestors = route.filter((frame) => frame.groupId !== groupId);
+  return ancestors.every((frame) => {
+    const ancestorGroup = findFieldGroup(document, frame.groupId);
+    const ancestorOccurrence = findGroupOccurrence(document, frame.occurrenceId);
+    return ancestorGroup?.valuesCollection?.canMutate !== false &&
+      ancestorOccurrence?.componentsCollection?.canMutate !== false;
+  });
+}
+
+function groupComponentWithValue(component: CanonicalGroupComponent, value: string): CanonicalGroupComponent {
+  const retainsAttribution = component.mutation === 'attribution';
+  const nextComponent: CanonicalGroupComponent = {
+    ...component,
+    value,
+    displayValue: value,
+    verified: false,
+    isMissing: value.trim().length === 0 ? component.isMissing : false,
+    mutation: retainsAttribution ? 'attribution' : 'value',
+    values: component.values.length
+      ? [{ ...component.values[0], value, displayValue: value, verified: false }, ...component.values.slice(1)]
+      : [{ value, displayValue: value, confidence: 1, verified: false, bboxes: [] }],
+  };
+  if (!retainsAttribution) delete nextComponent.attribution;
+  return nextComponent;
+}
+
+/** Chooses an occurrence's visible immediate leaf or a complete route to an eligible descendant. */
+function occurrenceOpening(
+  document: CanonicalDocument,
+  groupId: string,
+  occurrence: import('@/types/canonical').CanonicalGroupOccurrence,
+  lowConfidenceOnly: boolean,
+  confidenceThreshold: number,
+) {
+  const filter = { lowConfidenceOnly, thresholds: groupThresholds(confidenceThreshold) };
+  const immediate = occurrence.children.find((child): child is CanonicalGroupComponent =>
+    child.kind === 'component' && isGroupComponentVisible(child, filter)
+  );
+  if (immediate) return {
+    componentId: immediate.id,
+    route: findGroupComponentRoute(document, immediate.id) ?? [{ groupId, occurrenceId: occurrence.id, returnComponentId: null }],
+  };
+  const descendant = eligibleGroupReviewTargets(document, allGroupReviewTargets(document), filter).find((target) =>
+    target.route.some((frame) => frame.groupId === groupId && frame.occurrenceId === occurrence.id)
+  );
+  return descendant ? { componentId: descendant.componentId, route: descendant.route } : null;
+}
+
+/** Retains explicit nested-group return targets when an inferred route is refreshed. */
+function mergeGroupContextRoute(
+  route: import('@/types/canonical').GroupContextFrame[],
+  groupContext: import('@/types/canonical').GroupContextFrame[]
+) {
+  return route.map((frame) => {
+    const existingFrame = groupContext.find((current) =>
+      current.groupId === frame.groupId && current.occurrenceId === frame.occurrenceId
+    );
+    return existingFrame ? { ...frame, returnComponentId: existingFrame.returnComponentId } : { ...frame };
+  });
+}
+
+/** Confirms every group leaf recursively for the final submit path. */
+function confirmGroupDescendants(group: CanonicalFieldGroup): CanonicalFieldGroup {
+  return deriveGroupConfirmation({
+    ...group,
+    occurrences: group.occurrences.map((occurrence) => ({
+      ...occurrence,
+      children: occurrence.children.map((child) => child.kind === 'component'
+        ? child.valuesCollection?.canMutate === false ? child : {
+            ...child,
+            verified: true,
+            values: child.values.map((value, index) => index === 0 ? { ...value, verified: true } : value),
+          }
+        : confirmGroupDescendants(child)),
+    })),
+  });
+}
+
+export const useDocumentStore = create<DocumentStore>((set, get) => {
+  /** Commits draft values directly to their group branches without dispatching store actions. */
+  function commitGroupComponentDrafts(componentIds?: string[]) {
+    if (!canMutateReviewState()) {
+      set((state) => {
+        if (Object.keys(state.groupComponentDrafts).length === 0) return state;
+        return { groupComponentDrafts: {} };
+      });
+      return;
+    }
+
+    set((state) => {
+      const draftIds = componentIds ?? Object.keys(state.groupComponentDrafts);
+      if (draftIds.length === 0) return state;
+
+      let document = state.document;
+      const groupComponentDrafts = { ...state.groupComponentDrafts };
+
+      draftIds.forEach((componentId) => {
+        const draft = groupComponentDrafts[componentId];
+        if (draft === undefined) return;
+        delete groupComponentDrafts[componentId];
+
+        const component = document && findGroupComponent(document, componentId);
+        if (document && component && canMutateGroupComponent(document, componentId) && draft !== (component.value ?? '')) {
+          document = updateGroupLeaf(document, componentId, (current) =>
+            groupComponentWithValue(current, draft)
+          );
+        }
+      });
+
+      return { document, groupComponentDrafts };
+    });
+  }
+
+  return {
   document: null,
   vendorId: null,
   vendorName: null,
@@ -786,12 +1049,15 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
   activeFieldId: null,
   activeCell: null,
   activeRuleId: null,
+  activeGroupComponentId: null,
+  groupContext: [],
   activeBusinessRuleValidation: null,
   focusRequestId: 0,
   documentTokens: [],
   tokenSelection: emptyTokenSelection(),
   showOnlyLowConfidence: false,
   confidenceThreshold: 0.9,
+  groupComponentDrafts: {},
 
   loadJson(raw) {
     const { vendorId, vendorName, document } = detectAndNormalize(raw);
@@ -799,6 +1065,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
   },
 
   loadCanonicalDocument(document, metadata) {
+    commitGroupComponentDrafts();
     const columnNames = useReviewPreferencesStore.getState().tableColumnNames;
     const nextDocument = prepareDocumentForReview(applyTableColumnNameOverrides(document, columnNames));
     const spatialOrder = useReviewPreferencesStore.getState().spatialQueueOrder;
@@ -813,10 +1080,12 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
       currentPage: 0,
       documentTokens: [],
       tokenSelection: emptyTokenSelection(),
+      groupComponentDrafts: {},
     }));
   },
 
   loadFromTaskState(state) {
+    commitGroupComponentDrafts();
     const columnNames = useReviewPreferencesStore.getState().tableColumnNames;
     const nextDocument = prepareDocumentForReview(applyTableColumnNameOverrides(state, columnNames));
     const spatialOrder = useReviewPreferencesStore.getState().spatialQueueOrder;
@@ -828,6 +1097,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
       currentPage: 0,
       documentTokens: [],
       tokenSelection: emptyTokenSelection(),
+      groupComponentDrafts: {},
     }));
   },
 
@@ -854,36 +1124,134 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
   },
 
   setActiveField(fieldId) {
+    commitGroupComponentDrafts();
     set((state) => ({
       activeFieldId: fieldId,
       activeCell: null,
       activeRuleId: null,
       activeBusinessRuleValidation: null,
+      activeGroupComponentId: null,
+      groupContext: [],
       focusRequestId: fieldId ? state.focusRequestId + 1 : state.focusRequestId,
     }));
   },
 
   setActiveCell(cell) {
+    commitGroupComponentDrafts();
     set((state) => ({
       activeCell: cell,
       activeFieldId: null,
       activeRuleId: null,
       activeBusinessRuleValidation: null,
+      activeGroupComponentId: null,
+      groupContext: [],
       focusRequestId: cell ? state.focusRequestId + 1 : state.focusRequestId,
     }));
   },
 
   setActiveRule(ruleId) {
+    commitGroupComponentDrafts();
     set((state) => ({
       activeRuleId: ruleId,
       activeFieldId: null,
       activeCell: null,
       activeBusinessRuleValidation: null,
+      activeGroupComponentId: null,
+      groupContext: [],
       focusRequestId: ruleId ? state.focusRequestId + 1 : state.focusRequestId,
     }));
   },
 
+  openGroupOccurrence(groupId, occurrenceId) {
+    commitGroupComponentDrafts();
+    const document = get().document;
+    const group = document && findFieldGroup(document, groupId);
+    const occurrence = document && findGroupOccurrence(document, occurrenceId);
+    if (!group || !occurrence || occurrence.groupId !== groupId) return;
+    const opening = occurrenceOpening(document, groupId, occurrence, get().showOnlyLowConfidence, get().confidenceThreshold);
+    set((state) => ({
+      activeFieldId: null, activeCell: null, activeRuleId: null, activeBusinessRuleValidation: null,
+      activeGroupComponentId: opening?.componentId ?? null,
+      groupContext: opening?.route ?? [{ groupId, occurrenceId, returnComponentId: null }],
+      focusRequestId: state.focusRequestId + 1,
+    }));
+  },
+
+  openNestedGroup(groupId, occurrenceId) {
+    commitGroupComponentDrafts();
+    const document = get().document;
+    const group = document && findFieldGroup(document, groupId);
+    const occurrence = document && findGroupOccurrence(document, occurrenceId);
+    if (!group || !occurrence || occurrence.groupId !== groupId) return;
+    const opening = occurrenceOpening(document, groupId, occurrence, get().showOnlyLowConfidence, get().confidenceThreshold);
+    set((state) => {
+      const activeGroupComponentId = state.activeGroupComponentId &&
+        findGroupComponent(document, state.activeGroupComponentId)
+        ? state.activeGroupComponentId
+        : null;
+      const currentFrame = state.groupContext.at(-1);
+      const currentOccurrence = currentFrame && findGroupOccurrence(document, currentFrame.occurrenceId);
+      const returnComponentId = activeGroupComponentId && currentOccurrence?.children.some(
+        (child) => child.kind === 'group' && child.id === groupId
+      )
+        ? activeGroupComponentId
+        : null;
+      const route = mergeGroupContextRoute(opening?.route ?? [
+        ...state.groupContext,
+        { groupId, occurrenceId, returnComponentId: null },
+      ], state.groupContext);
+      const targetIndex = route.findIndex((frame) =>
+        frame.groupId === groupId && frame.occurrenceId === occurrenceId
+      );
+      if (returnComponentId && targetIndex >= 0) {
+        route[targetIndex] = { ...route[targetIndex], returnComponentId };
+      }
+      return {
+        activeFieldId: null, activeCell: null, activeRuleId: null, activeBusinessRuleValidation: null,
+        activeGroupComponentId: opening?.componentId ?? null,
+        groupContext: route,
+        focusRequestId: state.focusRequestId + 1,
+      };
+    });
+  },
+
+  exitGroupContext() {
+    commitGroupComponentDrafts();
+    set((state) => {
+      const frame = state.groupContext.at(-1);
+      if (!frame) return state;
+      const groupContext = state.groupContext.slice(0, -1);
+      const parentFrame = groupContext.at(-1);
+      const parentOccurrence = parentFrame && state.document
+        ? findGroupOccurrence(state.document, parentFrame.occurrenceId)
+        : null;
+      const returnComponentId = parentOccurrence?.children.some(
+        (child) => child.kind === 'component' && child.id === frame.returnComponentId
+      ) ? frame.returnComponentId : null;
+      return {
+        groupContext,
+        activeGroupComponentId: returnComponentId,
+        focusRequestId: state.focusRequestId + 1,
+      };
+    });
+  },
+
+  setActiveGroupComponent(componentId) {
+    commitGroupComponentDrafts();
+    const document = get().document;
+    if (componentId && (!document || !findGroupComponent(document, componentId))) return;
+    set((state) => ({
+      activeGroupComponentId: componentId,
+      activeFieldId: null, activeCell: null, activeRuleId: null, activeBusinessRuleValidation: null,
+      groupContext: componentId && document
+        ? mergeGroupContextRoute(findGroupComponentRoute(document, componentId) ?? state.groupContext, state.groupContext)
+        : [],
+      focusRequestId: componentId ? state.focusRequestId + 1 : state.focusRequestId,
+    }));
+  },
+
   setActiveBusinessRuleTarget(ruleId, target) {
+    commitGroupComponentDrafts();
     const { document } = get();
     if (!document) return;
 
@@ -957,6 +1325,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
 
   confirmUnverifiedReviewTargets() {
     if (!canMutateReviewState()) return;
+    commitGroupComponentDrafts();
     set((state) => {
       if (!state.document) return state;
       return {
@@ -970,6 +1339,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
               cells: row.cells.map(confirmTableCellCurrentValue),
             })),
           })),
+          fieldGroups: (state.document.fieldGroups ?? []).map(confirmGroupDescendants),
         },
       };
     });
@@ -991,6 +1361,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
                     displayValue: value,
                     verified: false,
                     isMissing: value.trim().length === 0 ? f.isMissing : false,
+                    sourceState: { mutation: 'value' as const },
                     values:
                       f.values.length > 0
                         ? [
@@ -1036,6 +1407,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
                   displayValue: null,
                   isMissing: true,
                   verified: true,
+                  sourceState: { mutation: 'missing' as const },
                   values:
                     f.values.length > 0
                       ? f.values.map((value, index) =>
@@ -1081,7 +1453,8 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
               displayValue,
               confidence,
               verified,
-              isMissing: f.originalIsMissing ?? false,
+                isMissing: f.originalIsMissing ?? false,
+                sourceState: { mutation: 'unchanged' as const },
               values:
                 f.values.length > 0
                   ? f.values.map((fieldValue, index) =>
@@ -1107,6 +1480,225 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
             };
           }),
         }),
+      };
+    });
+  },
+
+  verifyGroupComponent(componentId) {
+    if (!canMutateReviewState()) return;
+    commitGroupComponentDrafts();
+    set((state) => {
+      if (!state.document || !canMutateGroupComponent(state.document, componentId)) return state;
+      const updatedDocument = updateGroupLeaf(state.document, componentId, (component) => ({
+        ...component, verified: true,
+        values: component.values.map((value, index) => index === 0 ? { ...value, verified: true } : value),
+      }));
+      const occurrenceId = findGroupComponentRoute(updatedDocument, componentId)?.at(-1)?.occurrenceId;
+      return {
+        document: occurrenceId
+          ? mapGroupBranch(updatedDocument, { occurrenceId }, (node) =>
+              node.kind === 'occurrence' ? { ...node, reviewed: true } : node
+            )
+          : updatedDocument,
+      };
+    });
+  },
+
+  verifyGroupOccurrence(occurrenceId) {
+    if (!canMutateReviewState()) return;
+    commitGroupComponentDrafts();
+    set((state) => {
+      if (!state.document) return state;
+      const occurrence = findGroupOccurrence(state.document, occurrenceId);
+      if (!occurrence || occurrence.componentsCollection?.canMutate === false || !groupDescendantComponents(occurrence).some(
+        (component) => canMutateGroupComponent(state.document!, component.id)
+      )) return state;
+      return {
+        document: mapGroupBranch(state.document, { occurrenceId }, (node) =>
+          node.kind === 'occurrence' ? { ...verifyUnchangedOccurrence(node), reviewed: true } : node
+        ),
+      };
+    });
+  },
+
+  updateGroupComponentValue(componentId, value) {
+    if (!canMutateReviewState()) return;
+    set((state) => !state.document ? state : { document: updateGroupLeaf(state.document, componentId, (component) => groupComponentWithValue(component, value)) });
+  },
+
+  setGroupComponentDraft(componentId, value) {
+    if (!canMutateReviewState()) {
+      set((state) => {
+        if (!(componentId in state.groupComponentDrafts)) return state;
+        const groupComponentDrafts = { ...state.groupComponentDrafts };
+        delete groupComponentDrafts[componentId];
+        return { groupComponentDrafts };
+      });
+      return;
+    }
+    const document = get().document;
+    const component = document && findGroupComponent(document, componentId);
+    if (!component || !canMutateGroupComponent(document, componentId)) return;
+
+    set((state) => state.groupComponentDrafts[componentId] === value ? state : {
+      groupComponentDrafts: { ...state.groupComponentDrafts, [componentId]: value },
+    });
+  },
+
+  clearGroupComponentDraft(componentId) {
+    set((state) => {
+      if (!(componentId in state.groupComponentDrafts)) return state;
+      const groupComponentDrafts = { ...state.groupComponentDrafts };
+      delete groupComponentDrafts[componentId];
+      return { groupComponentDrafts };
+    });
+  },
+
+  commitGroupComponentDraft(componentId) {
+    commitGroupComponentDrafts([componentId]);
+  },
+
+  commitAllGroupComponentDrafts() {
+    commitGroupComponentDrafts();
+  },
+
+  markGroupComponentMissing(componentId) {
+    if (!canMutateReviewState()) return;
+    const document = get().document;
+    if (!document || !canMutateGroupComponent(document, componentId)) return;
+    get().clearGroupComponentDraft(componentId);
+    set((state) => !state.document ? state : { document: updateGroupLeaf(state.document, componentId, (component) => {
+      const missing: CanonicalGroupComponent = {
+        ...component, value: null, displayValue: null, bboxes: [], isMissing: true, verified: false, mutation: 'missing',
+        values: component.values.length ? [{ ...component.values[0], value: null, displayValue: null, verified: false, bboxes: [] }, ...component.values.slice(1)] : [],
+      };
+      delete missing.attribution;
+      return missing;
+    }) });
+  },
+
+  restoreGroupComponentOriginal(componentId) {
+    if (!canMutateReviewState()) return;
+    const document = get().document;
+    if (!document || !canMutateGroupComponent(document, componentId)) return;
+    get().clearGroupComponentDraft(componentId);
+    set((state) => !state.document ? state : { document: updateGroupLeaf(state.document, componentId, (component) => {
+      const original = component.originalGroupState;
+      if (!original) return component;
+      const restored: CanonicalGroupComponent = { ...component, ...original, values: original.values.map((value) => ({ ...value, bboxes: cloneBboxes(value.bboxes) })), bboxes: cloneBboxes(original.bboxes), mutation: 'unchanged' };
+      delete restored.attribution;
+      return restored;
+    }) });
+  },
+
+  updateGroupComponentAttribution(componentId, value, bboxes, attribution) {
+    if (!canMutateReviewState()) return;
+    const document = get().document;
+    if (!document || !canMutateGroupComponent(document, componentId)) return;
+    get().clearGroupComponentDraft(componentId);
+    set((state) => !state.document ? state : { document: updateGroupLeaf(state.document, componentId, (component) => ({
+      ...groupComponentWithValue(component, value), bboxes: cloneBboxes(bboxes), confidence: 1, mutation: 'attribution', attribution: attribution.map((reference) => ({ ...reference, boxes: reference.boxes.map((box) => [...box]) })),
+      values: component.values.length ? [attributionFieldValue(value, bboxes, component.values[0]), ...component.values.slice(1)] : [attributionFieldValue(value, bboxes)],
+    })) });
+  },
+
+  addGroupOccurrence(groupId) {
+    if (!canMutateReviewState()) return null;
+    commitGroupComponentDrafts();
+    const document = get().document;
+    const group = document && findFieldGroup(document, groupId);
+    if (!document || !group || !group.repeatable || !canMutateGroupStructure(document, groupId)) return null;
+    const occurrence = instantiateGroupOccurrence(group);
+    set((state) => {
+      const frameIndex = state.groupContext.findIndex((frame) => frame.groupId === groupId);
+      const frame = frameIndex >= 0 ? state.groupContext[frameIndex] : null;
+      const parentRoute = frame
+        ? state.groupContext.slice(0, frameIndex)
+        : state.groupContext.length > 0
+          ? state.groupContext
+          : findFieldGroupRoute(document, groupId) ?? [];
+      const parentFrame = parentRoute.at(-1);
+      const parentOccurrence = parentFrame && findGroupOccurrence(document, parentFrame.occurrenceId);
+      const belongsToParent = (componentId: string | null | undefined) => Boolean(componentId && parentOccurrence?.children.some(
+        (child) => child.kind === 'component' && child.id === componentId
+      ));
+      const returnComponentId = belongsToParent(state.activeGroupComponentId)
+        ? state.activeGroupComponentId
+        : belongsToParent(frame?.returnComponentId)
+          ? frame!.returnComponentId
+          : belongsToParent(parentFrame?.returnComponentId)
+            ? parentFrame!.returnComponentId
+            : null;
+      const nextDocument = mapGroupBranch(document, { groupId }, (item) => {
+          const target = item as CanonicalFieldGroup;
+          return {
+            ...target,
+            structurallyChanged: true,
+            occurrences: [...target.occurrences, { ...occurrence, structurallyChanged: true }],
+          };
+        });
+      const addedOccurrence = findGroupOccurrence(nextDocument, occurrence.id)!;
+      const opening = occurrenceOpening(nextDocument, groupId, addedOccurrence, state.showOnlyLowConfidence, state.confidenceThreshold);
+      const fallbackRoute = frame
+          ? [...state.groupContext.slice(0, frameIndex), { ...frame, occurrenceId: occurrence.id }]
+          : [...parentRoute, { groupId, occurrenceId: occurrence.id, returnComponentId }];
+      const route = mergeGroupContextRoute(opening?.route ?? fallbackRoute, state.groupContext);
+      return {
+        document: nextDocument,
+        groupContext: route,
+        activeGroupComponentId: opening?.componentId ?? null,
+        activeFieldId: null, activeCell: null, activeRuleId: null, activeBusinessRuleValidation: null, focusRequestId: state.focusRequestId + 1,
+      };
+    });
+    return occurrence.id;
+  },
+
+  deleteGroupOccurrence(groupId, occurrenceId) {
+    if (!canMutateReviewState()) return;
+    commitGroupComponentDrafts();
+    set((state) => {
+      if (!state.document) return state;
+      const group = findFieldGroup(state.document, groupId);
+      const occurrence = group?.occurrences.find((item) => item.id === occurrenceId);
+      if (!group || !occurrence || !canMutateGroupStructure(state.document, groupId) || occurrence.componentsCollection?.canMutate === false) return state;
+      const oldIndex = group.occurrences.indexOf(occurrence);
+      const nextOccurrences = group.occurrences.filter((item) => item.id !== occurrenceId);
+      const replacement = nextOccurrences[oldIndex] ?? nextOccurrences[oldIndex - 1];
+      const frameIndex = state.groupContext.findIndex((frame) => frame.occurrenceId === occurrenceId);
+      const frame = frameIndex >= 0 ? state.groupContext[frameIndex] : null;
+      const deletedActive = groupDescendantComponents(occurrence).some(
+        (leaf) => leaf.id === state.activeGroupComponentId
+      );
+      const deletedComponentIds = new Set(groupDescendantComponents(occurrence).map((leaf) => leaf.id));
+      const groupComponentDrafts = Object.fromEntries(
+        Object.entries(state.groupComponentDrafts).filter(([componentId]) => !deletedComponentIds.has(componentId))
+      );
+      const nextDocument = mapGroupBranch(state.document, { groupId }, (item) => {
+          const target = item as CanonicalFieldGroup;
+          return {
+            ...target,
+            structurallyChanged: true,
+            occurrences: nextOccurrences,
+            deletedOccurrenceIds: occurrence.origin === 'source' ? [...target.deletedOccurrenceIds, occurrenceId] : target.deletedOccurrenceIds,
+          };
+        });
+      const replacementOccurrence = replacement && findGroupOccurrence(nextDocument, replacement.id);
+      const opening = replacementOccurrence
+        ? occurrenceOpening(nextDocument, groupId, replacementOccurrence, state.showOnlyLowConfidence, state.confidenceThreshold)
+        : null;
+      const fallbackRoute = frame
+          ? replacement
+            ? [...state.groupContext.slice(0, frameIndex), { ...frame, occurrenceId: replacement.id }]
+            : state.groupContext.slice(0, frameIndex)
+          : state.groupContext;
+      const route = opening ? mergeGroupContextRoute(opening.route, state.groupContext) : fallbackRoute;
+      return {
+        document: nextDocument,
+        groupContext: route,
+        activeGroupComponentId: replacement
+          ? opening?.componentId ?? null
+          : deletedActive ? frame?.returnComponentId ?? null : state.activeGroupComponentId,
+        groupComponentDrafts,
       };
     });
   },
@@ -1212,7 +1804,8 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
                                     value,
                                     displayValue: value,
                                     verified: false,
-                                    isMissing: value.trim().length === 0 ? cell.isMissing : false,
+                    isMissing: value.trim().length === 0 ? cell.isMissing : false,
+                    sourceState: { mutation: 'value' as const },
                                   };
                                   delete nextCell.autoVerifiedByBusinessRule;
                                   delete nextCell.autoVerifiedRuleIds;
@@ -1228,7 +1821,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
     });
   },
 
-  updateFieldAttribution(fieldId, value, bboxes) {
+  updateFieldAttribution(fieldId, value, bboxes, attribution) {
     if (!canMutateReviewState()) return;
     set((state) => {
       if (!state.document) return state;
@@ -1236,7 +1829,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
       const nextDocument = {
         ...state.document,
         fields: state.document.fields.map((field) =>
-          field.id === fieldId ? fieldWithAttribution(field, value, bboxes) : field
+          field.id === fieldId ? fieldWithAttribution(field, value, bboxes, attribution) : field
         ),
       };
       const preparedDocument = prepareDocumentForReview(nextDocument);
@@ -1245,7 +1838,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
         document: {
           ...preparedDocument,
           fields: preparedDocument.fields.map((field) =>
-            field.id === fieldId ? fieldWithAttribution(field, value, bboxes) : field
+            field.id === fieldId ? fieldWithAttribution(field, value, bboxes, attribution) : field
           ),
         },
         focusRequestId: state.focusRequestId + 1,
@@ -1253,7 +1846,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
     });
   },
 
-  updateTableCellAttribution(tableId, rowIndex, colIndex, value, bboxes) {
+  updateTableCellAttribution(tableId, rowIndex, colIndex, value, bboxes, attribution) {
     if (!canMutateReviewState()) return;
     set((state) => {
       if (!state.document) return state;
@@ -1271,7 +1864,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
                     : {
                         ...row,
                         cells: row.cells.map((cell, ci) =>
-                          ci === colIndex ? cellWithAttribution(cell, value, bboxes) : cell
+                          ci === colIndex ? cellWithAttribution(cell, value, bboxes, attribution) : cell
                         ),
                       }
                 ),
@@ -1294,7 +1887,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
                       : {
                           ...row,
                           cells: row.cells.map((cell, ci) =>
-                            ci === colIndex ? cellWithAttribution(cell, value, bboxes) : cell
+                           ci === colIndex ? cellWithAttribution(cell, value, bboxes, attribution) : cell
                           ),
                         }
                   ),
@@ -1308,20 +1901,20 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
 
   applyTokenSelectionToActiveTarget() {
     if (!canMutateReviewState()) return false;
-    const { document, documentTokens, tokenSelection, activeFieldId, activeCell } = get();
+    const { document, documentTokens, tokenSelection, activeFieldId, activeCell, activeGroupComponentId } = get();
     const selectedTokens = selectedTokensById(documentTokens, tokenSelection.tokenIds);
     const region = selectedRegion(tokenSelection);
     if (selectedTokens.length === 0 && !region) return false;
 
     const selectedText = selectedTokens.length > 0 ? assembleTokenSelectionText(selectedTokens) : '';
     const bboxes = region ? [region] : selectedTokens.map((token) => token.bbox);
-
+    const attribution = tokenReferences(selectedTokens) ?? undefined;
     if (activeFieldId) {
       const field = document?.fields.find((candidate) => candidate.id === activeFieldId);
       if (!field) return false;
       const value = attributionValue(field, selectedText, Boolean(region));
       if (value.trim().length === 0) return false;
-      get().updateFieldAttribution(activeFieldId, value, bboxes);
+      get().updateFieldAttribution(activeFieldId, value, bboxes, attribution);
       get().clearTokenSelection();
       return true;
     }
@@ -1337,8 +1930,17 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
         activeCell.rowIndex,
         activeCell.colIndex,
         value,
-        bboxes
+        bboxes,
+        attribution
       );
+      get().clearTokenSelection();
+      return true;
+    }
+
+    if (activeGroupComponentId) {
+      const attribution = tokenReferences(selectedTokens);
+      if (!attribution || !get().document || !canMutateGroupComponent(get().document!, activeGroupComponentId)) return false;
+      get().updateGroupComponentAttribution(activeGroupComponentId, selectedText, bboxes, attribution);
       get().clearTokenSelection();
       return true;
     }
@@ -1372,6 +1974,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
                                   displayValue: null,
                                   isMissing: true,
                                   verified: true,
+                                  sourceState: { mutation: 'missing' as const },
                                 }
                           ),
                         }
@@ -1410,6 +2013,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
                                   confidence: cell.originalConfidence ?? cell.confidence,
                                   verified: cell.originalVerified ?? false,
                                   isMissing: cell.originalIsMissing ?? false,
+                                  sourceState: { mutation: 'unchanged' as const },
                                 }
                           ),
                         }
@@ -1590,7 +2194,8 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
   },
 
   advanceToNextReviewTarget() {
-    const { document, activeRuleId, activeFieldId, activeCell, activeBusinessRuleValidation } = get();
+    commitGroupComponentDrafts();
+    const { document, activeRuleId, activeFieldId, activeCell, activeGroupComponentId, activeBusinessRuleValidation, showOnlyLowConfidence, confidenceThreshold } = get();
     if (!document) return;
 
     if (activeBusinessRuleValidation) {
@@ -1609,7 +2214,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
       return;
     }
 
-    const target = nextReviewTarget(document, activeRuleId, activeFieldId, activeCell);
+    const target = nextReviewTarget(document, activeRuleId, activeFieldId, activeCell, activeGroupComponentId, showOnlyLowConfidence, confidenceThreshold);
     set((state) => ({
       ...selectionForReviewTarget(document, target),
       focusRequestId: target ? state.focusRequestId + 1 : state.focusRequestId,
@@ -1617,7 +2222,8 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
   },
 
   advanceToPrevReviewTarget() {
-    const { document, activeRuleId, activeFieldId, activeCell, activeBusinessRuleValidation } = get();
+    commitGroupComponentDrafts();
+    const { document, activeRuleId, activeFieldId, activeCell, activeGroupComponentId, activeBusinessRuleValidation, showOnlyLowConfidence, confidenceThreshold } = get();
     if (!document) return;
 
     if (activeBusinessRuleValidation) {
@@ -1636,7 +2242,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
       return;
     }
 
-    const target = prevReviewTarget(document, activeRuleId, activeFieldId, activeCell);
+    const target = prevReviewTarget(document, activeRuleId, activeFieldId, activeCell, activeGroupComponentId, showOnlyLowConfidence, confidenceThreshold);
     set((state) => ({
       ...selectionForReviewTarget(document, target),
       focusRequestId: target ? state.focusRequestId + 1 : state.focusRequestId,
@@ -1652,10 +2258,12 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
   },
 
   exportCanonicalJson() {
+    commitGroupComponentDrafts();
     return JSON.stringify(get().document, null, 2);
   },
 
   buildValidatedOutput() {
+    commitGroupComponentDrafts();
     const { document } = get();
     if (!document) return '{}';
 
@@ -1731,6 +2339,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
   },
 
   reset() {
+    commitGroupComponentDrafts();
     const { mediaUrl } = get();
     if (mediaUrl?.startsWith('blob:')) URL.revokeObjectURL(mediaUrl);
     set({
@@ -1744,10 +2353,14 @@ export const useDocumentStore = create<DocumentStore>((set, get) => ({
       activeFieldId: null,
       activeCell: null,
       activeRuleId: null,
+      activeGroupComponentId: null,
+      groupContext: [],
       activeBusinessRuleValidation: null,
       focusRequestId: 0,
       documentTokens: [],
       tokenSelection: emptyTokenSelection(),
+      groupComponentDrafts: {},
     });
   },
-}));
+};
+});

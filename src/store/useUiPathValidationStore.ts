@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { normalizeSdkExtractionResult } from '@/lib/adapters/uipath/sdkNormalize';
-import { normalizeDocumentTokens } from '@/lib/documentTokens';
+import { createDocumentTokenWarningCollector, normalizeDocumentTokens } from '@/lib/documentTokens';
 import { toValidatedExtractionResult } from '@/lib/adapters/uipath';
 import {
   completeActionTask,
@@ -15,7 +15,7 @@ import {
   getBucketClient,
   loadValidationArtifacts,
   uploadValidatedExtractionResult,
-  type ExtractionResult,
+  type ExtractionResultCasing,
   type LoadedValidationArtifacts,
 } from '@/lib/uipath/validationArtifacts';
 import { useDocumentStore } from './useDocumentStore';
@@ -30,8 +30,10 @@ interface UiPathValidationStore {
   actionTask: UiPathActionTask | null;
   /** UiPath ContentValidationData input. */
   contentValidationData: ContentValidationData | null;
-  /** Original automatic extraction result used as the patch source. */
-  originalExtractionResult: ExtractionResult | null;
+  /** Untouched automatic extraction result used as the patch source. */
+  sourceExtractionResult: Record<string, unknown> | null;
+  /** Casing profile for the automatic extraction result. */
+  extractionResultCasing: ExtractionResultCasing | null;
   /** Downloaded validation artifact metadata and optional auxiliary artifacts. */
   artifacts: LoadedValidationArtifacts | null;
   /** True while LoopDoc is loading UiPath task data. */
@@ -78,7 +80,8 @@ export const useUiPathValidationStore = create<UiPathValidationStore>((set, get)
   mode: 'local',
   actionTask: null,
   contentValidationData: null,
-  originalExtractionResult: null,
+  sourceExtractionResult: null,
+  extractionResultCasing: null,
   artifacts: null,
   loading: false,
   submitting: false,
@@ -107,19 +110,29 @@ export const useUiPathValidationStore = create<UiPathValidationStore>((set, get)
       const contentValidationData = assertContentValidationData(actionTask.contentValidationData);
       const buckets = await getBucketClient();
       const artifacts = await loadValidationArtifacts(contentValidationData, buckets);
-      const canonicalDocument = normalizeSdkExtractionResult(artifacts.extractionResult, {
+      const normalizedDocument = normalizeSdkExtractionResult(artifacts.extractionResult, {
         taxonomy: artifacts.taxonomy,
+        sourceExtractionResult: artifacts.sourceExtractionResult,
+        sourceCasing: artifacts.extractionResultCasing,
       });
+      const tokenWarnings = createDocumentTokenWarningCollector();
+      const documentTokens = normalizeDocumentTokens(artifacts.documentObjectModel, tokenWarnings);
+      const canonicalDocument: CanonicalDocument = tokenWarnings.warnings.length > 0
+        ? {
+            ...normalizedDocument,
+            warnings: [...(normalizedDocument.warnings ?? []), ...tokenWarnings.warnings],
+          }
+        : normalizedDocument;
 
       setUiPathReadOnly(actionTask.readOnly);
       useDocumentStore.getState().loadCanonicalDocument(canonicalDocument, {
         vendorId: 'uipath',
         vendorName: 'UiPath Document Understanding',
-        rawJson: artifacts.extractionResult,
+        rawJson: artifacts.sourceExtractionResult,
       });
       useDocumentStore
         .getState()
-        .loadDocumentTokens(normalizeDocumentTokens(artifacts.documentObjectModel));
+        .loadDocumentTokens(documentTokens);
 
       if (artifacts.documentMediaUrl && artifacts.documentMediaType) {
         useDocumentStore.getState().setMedia(artifacts.documentMediaUrl, artifacts.documentMediaType);
@@ -131,7 +144,8 @@ export const useUiPathValidationStore = create<UiPathValidationStore>((set, get)
         mode: 'uipath',
         actionTask,
         contentValidationData,
-        originalExtractionResult: artifacts.extractionResult,
+        sourceExtractionResult: artifacts.sourceExtractionResult,
+        extractionResultCasing: artifacts.extractionResultCasing,
         artifacts,
         loading: false,
         readOnly: actionTask.readOnly,
@@ -148,10 +162,12 @@ export const useUiPathValidationStore = create<UiPathValidationStore>((set, get)
   },
 
   async submitUiPathReview() {
+    useDocumentStore.getState().commitAllGroupComponentDrafts();
     const {
       actionTask,
       contentValidationData,
-      originalExtractionResult,
+      sourceExtractionResult,
+      extractionResultCasing,
       artifacts,
       readOnly,
       reviewStartedAt,
@@ -159,7 +175,7 @@ export const useUiPathValidationStore = create<UiPathValidationStore>((set, get)
     const document = useDocumentStore.getState().document;
 
     if (readOnly) throw new Error('This UiPath action task is read-only.');
-    if (!contentValidationData || !originalExtractionResult || !artifacts || !document) {
+    if (!contentValidationData || !sourceExtractionResult || !extractionResultCasing || !artifacts || !document) {
       throw new Error('UiPath validation state is not ready to submit.');
     }
 
@@ -167,7 +183,9 @@ export const useUiPathValidationStore = create<UiPathValidationStore>((set, get)
 
     try {
       const buckets = await getBucketClient();
-      const validatedExtractionResult = toValidatedExtractionResult(originalExtractionResult, document);
+      const validatedExtractionResult = toValidatedExtractionResult(sourceExtractionResult, document, {
+        casing: extractionResultCasing,
+      });
       const outputPath = await uploadValidatedExtractionResult(
         contentValidationData,
         buckets,
@@ -199,12 +217,14 @@ export const useUiPathValidationStore = create<UiPathValidationStore>((set, get)
   },
 
   resetUiPath() {
+    useDocumentStore.getState().commitAllGroupComponentDrafts();
     setUiPathReadOnly(false);
     set({
       mode: 'local',
       actionTask: null,
       contentValidationData: null,
-      originalExtractionResult: null,
+      sourceExtractionResult: null,
+      extractionResultCasing: null,
       artifacts: null,
       loading: false,
       submitting: false,

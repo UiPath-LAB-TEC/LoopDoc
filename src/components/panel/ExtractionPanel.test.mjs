@@ -1,12 +1,127 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import React from 'react';
 
-test('field panel spatial ordering puts valued unreferenced fields before missing fields', () => {
-  const source = readFileSync(new URL('./ExtractionPanel.tsx', import.meta.url), 'utf8');
+import { loadTsModule } from '../../../scripts/load-ts-module.mjs';
+import { fireEvent, renderReact, textContent } from '../../test/renderReact.mjs';
+import { createPanelHarness, normalizedFieldGroupFixture } from './fieldGroupRenderHarness.mjs';
 
-  assert.match(source, /function fieldHasReviewValue\(field: CanonicalField\): boolean/);
-  assert.match(source, /if \(!aBbox && !bBbox\) return compareUnreferencedFieldPriority\(a, b\);/);
-  assert.match(source, /if \(fieldHasReviewValue\(a\) && !fieldHasReviewValue\(b\)\) return -1;/);
-  assert.match(source, /if \(!fieldHasReviewValue\(a\) && fieldHasReviewValue\(b\)\) return 1;/);
+function normalizedProductionFieldGroupFixture() {
+  const raw = JSON.parse(readFileSync(new URL('../../lib/adapters/uipath/fixtures/api-v2-field-groups/input_results.json', import.meta.url), 'utf8'));
+  const { normalizeSdkExtractionResult, sdkExtractionResultFromRaw } = loadTsModule(
+    new URL('../../lib/adapters/uipath/sdkNormalize.ts', import.meta.url)
+  );
+  const sdk = sdkExtractionResultFromRaw(raw);
+  assert.ok(sdk);
+  return JSON.parse(JSON.stringify(normalizeSdkExtractionResult(sdk, {
+    sourceExtractionResult: raw,
+    sourceCasing: 'pascal',
+  })));
+}
+
+test('panel renders normalized scalar, table-backed document state, group name, and one overview row per occurrence', () => {
+  const { ExtractionPanel, store } = createPanelHarness();
+  const fixture = normalizedFieldGroupFixture();
+  store.getState().loadCanonicalDocument(fixture);
+  const view = renderReact(React.createElement(ExtractionPanel));
+
+  try {
+    assert.equal(store.getState().document.tables[0].name, 'Coverage');
+    assert.ok(view.getByRole('textbox', { name: 'Policy number' }));
+    assert.ok(view.getByRole('button', { name: 'Open Documents occurrence 1' }));
+    assert.equal(view.getAllByRole('button', { name: /^Open Documents occurrence/ }).length, 2);
+  } finally {
+    view.unmount();
+  }
+});
+
+test('panel needs-review mode hides high-confidence group leaves while show-all restores them', () => {
+  const { ExtractionPanel, store } = createPanelHarness();
+  store.getState().loadCanonicalDocument(normalizedFieldGroupFixture());
+  store.getState().openGroupOccurrence('documents', 'document-one');
+  const view = renderReact(React.createElement(ExtractionPanel));
+
+  try {
+    assert.equal(view.getAllByRole('textbox').length, 2);
+    fireEvent(view.getByRole('button', { name: 'Show only needs-review' }), 'onClick');
+    assert.equal(store.getState().showOnlyLowConfidence, true);
+    assert.equal(view.getAllByRole('textbox').length, 1);
+    fireEvent(view.getByRole('button', { name: 'Show all fields' }), 'onClick');
+    assert.equal(view.getAllByRole('textbox').length, 2);
+  } finally {
+    view.unmount();
+  }
+});
+
+test('panel hides empty filtered group sections but retains an actionable empty repeatable group', () => {
+  const { ExtractionPanel, store } = createPanelHarness();
+  const document = normalizedFieldGroupFixture();
+  document.fields[0].confidence = 0.99;
+  const hiddenGroup = structuredClone(document.fieldGroups[0]);
+  hiddenGroup.repeatable = false;
+  hiddenGroup.occurrences = [hiddenGroup.occurrences[0]];
+  hiddenGroup.occurrences[0].children = hiddenGroup.occurrences[0].children
+    .filter((child) => child.kind === 'component')
+    .map((child) => ({ ...child, confidence: 0.99, isMissing: false, value: 'reviewed-source', displayValue: 'reviewed-source' }));
+  document.fieldGroups = [hiddenGroup];
+  store.getState().loadCanonicalDocument(document);
+  store.getState().setShowOnlyLowConfidence(true);
+  const view = renderReact(React.createElement(ExtractionPanel));
+
+  try {
+    assert.equal(view.queryByRole('button', { name: 'Open Documents occurrence 1' }), null);
+    assert.equal(textContent(view.root).includes('Field groups'), false);
+    assert.match(textContent(view.root), /All fields reviewed/);
+
+    const documentWithEmptyRepeatable = structuredClone(store.getState().document);
+    const emptyRepeatable = structuredClone(documentWithEmptyRepeatable.fieldGroups[0]);
+    emptyRepeatable.id = 'empty-repeatable';
+    emptyRepeatable.name = 'Empty repeatable';
+    emptyRepeatable.repeatable = true;
+    emptyRepeatable.occurrences = [];
+    documentWithEmptyRepeatable.fieldGroups.push(emptyRepeatable);
+    store.getState().loadCanonicalDocument(documentWithEmptyRepeatable);
+    view.update(React.createElement(ExtractionPanel));
+
+    assert.match(textContent(view.root), /Field groups/);
+    assert.ok(view.getByRole('button', { name: 'Add Empty repeatable occurrence' }));
+  } finally {
+    view.unmount();
+  }
+});
+
+test('panel progress keeps every descendant leaf in its total after a group leaf is verified', () => {
+  const { ExtractionPanel, store } = createPanelHarness();
+  store.getState().loadCanonicalDocument(normalizedFieldGroupFixture());
+  store.getState().openGroupOccurrence('documents', 'document-one');
+  const view = renderReact(React.createElement(ExtractionPanel));
+  const statTexts = () => view.root.findAll((node) => node.type === 'span').map(textContent);
+
+  try {
+    assert.ok(statTexts().includes('5 total'));
+    fireEvent(view.getByRole('button', { name: 'Verify Documents 1 · Document index' }), 'onClick');
+    assert.ok(statTexts().includes('5 total'));
+    assert.ok(statTexts().includes('1 human verified'));
+  } finally {
+    view.unmount();
+  }
+});
+
+test('panel renders groups, children, and missing values normalized from the production API-v2 fixture', () => {
+  const { ExtractionPanel, store } = createPanelHarness();
+  store.getState().loadCanonicalDocument(normalizedProductionFieldGroupFixture());
+  store.getState().setActiveGroupComponent(null);
+  const view = renderReact(React.createElement(ExtractionPanel));
+
+  try {
+    assert.ok(view.getByRole('button', { name: 'Open Documents occurrence 1' }));
+    assert.ok(view.getByRole('button', { name: 'Open Packet Level occurrence 1' }));
+    fireEvent(view.getByRole('button', { name: 'Open Documents occurrence 1' }), 'onClick');
+    assert.ok(view.getByRole('textbox', { name: /Documents 1 · Document index/ }));
+    assert.ok(view.getByRole('textbox', { name: /Documents 1 · Document type/ }));
+    assert.match(view.getByRole('textbox', { name: /Documents 1 · Page range/ }).props.placeholder, /missing/);
+  } finally {
+    view.unmount();
+  }
 });

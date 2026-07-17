@@ -1,5 +1,5 @@
 import type { DuFramework } from '@uipath/uipath-typescript/document-understanding';
-import type { DocumentToken, NormalizedBBox } from '@/types/canonical';
+import type { DocumentToken, NormalizedBBox, ProjectionWarning } from '@/types/canonical';
 
 type SdkDocumentEntity = DuFramework.DocumentEntity;
 type SdkPage = DuFramework.Page;
@@ -10,6 +10,35 @@ type SdkResultsValueTokens = DuFramework.ResultsValueTokens;
 
 /** A normalized rectangular drag region on one document page. */
 export interface TokenSelectionRect extends NormalizedBBox {}
+
+/** Receives non-blocking diagnostics for DOM token fragments excluded from normalization. */
+export interface DocumentTokenWarningCollector {
+  /** Adds one warning, assigning a stable identifier when it is not already present. */
+  add(warning: Omit<ProjectionWarning, 'id'>): void;
+}
+
+/**
+ * Creates a warning collector suitable for `normalizeDocumentTokens`.
+ *
+ * Callers can merge `warnings` into the canonical document without changing
+ * the normalization function's legacy token-array return type.
+ */
+export function createDocumentTokenWarningCollector(): DocumentTokenWarningCollector & {
+  warnings: ProjectionWarning[];
+} {
+  const warnings: ProjectionWarning[] = [];
+  const ids = new Set<string>();
+
+  return {
+    warnings,
+    add(warning) {
+      const id = `${warning.code}:${warning.sourcePath.join('/')}`;
+      if (ids.has(id)) return;
+      ids.add(id);
+      warnings.push({ ...warning, id });
+    },
+  };
+}
 
 type UiPathObject = Record<string, unknown>;
 
@@ -52,8 +81,24 @@ function pageSize(page: SdkPage | UiPathObject): { width: number; height: number
   return width > 0 && height > 0 ? { width, height } : null;
 }
 
-function pageNumber(page: SdkPage | UiPathObject, fallback: number): number {
-  return numberProp(page, 'pageIndex', 'PageIndex') ?? fallback;
+function pageNumber(page: SdkPage | UiPathObject, fallback: number): unknown {
+  const object = objectValue(page);
+  if (!object) return fallback;
+  if ('pageIndex' in object) return object.pageIndex;
+  if ('PageIndex' in object) return object.PageIndex;
+  return fallback;
+}
+
+/** Records a concise warning for DOM geometry that cannot be safely attributed. */
+function invalidGeometryWarning(
+  warnings: DocumentTokenWarningCollector | undefined,
+  sourcePath: Array<string | number>
+): void {
+  warnings?.add({
+    code: 'invalid-coordinate',
+    message: 'Invalid document token geometry.',
+    sourcePath,
+  });
 }
 
 function normalizeWordBox(
@@ -61,10 +106,11 @@ function normalizeWordBox(
   box: number[] | null,
   size: { width: number; height: number }
 ): NormalizedBBox | null {
-  if (!box || box.length < 4) return null;
+  if (!box || box.length !== 4) return null;
   const [top, left, width, height] = box;
   if (![top, left, width, height].every(Number.isFinite)) return null;
-  if (width <= 0 || height <= 0) return null;
+  if (top < 0 || left < 0 || width <= 0 || height <= 0) return null;
+  if (left + width > size.width || top + height > size.height) return null;
 
   return {
     page,
@@ -79,13 +125,19 @@ function tokenFromWord(
   word: SdkWord | UiPathObject,
   page: number,
   size: { width: number; height: number },
-  tokenIndex: number
+  tokenIndex: number,
+  warnings?: DocumentTokenWarningCollector,
+  sourcePath: Array<string | number> = []
 ): DocumentToken | null {
   const text = stringProp(word, 'text', 'Text')?.trim();
   if (!text) return null;
 
-  const bbox = normalizeWordBox(page, numberArrayProp(word, 'box', 'Box'), size);
-  if (!bbox) return null;
+  const sourceBox = numberArrayProp(word, 'box', 'Box');
+  const bbox = normalizeWordBox(page, sourceBox, size);
+  if (!bbox) {
+    invalidGeometryWarning(warnings, sourcePath.concat('Box'));
+    return null;
+  }
 
   const token: DocumentToken = {
     id: `p${page}-w${tokenIndex}`,
@@ -93,6 +145,10 @@ function tokenFromWord(
     text,
     bbox,
     indexInText: numberProp(word, 'indexInText', 'IndexInText') ?? tokenIndex,
+    textLength: text.length,
+    sourcePageWidth: size.width,
+    sourcePageHeight: size.height,
+    sourceBoxes: [[...sourceBox!]],
   };
 
   const visualLineNumber = numberProp(word, 'visualLineNumber', 'VisualLineNumber');
@@ -104,20 +160,40 @@ function tokenFromWord(
   return token;
 }
 
-/** Normalizes UiPath DOM words into LoopDoc OCR document tokens. */
-export function normalizeDocumentTokens(documentObjectModel: SdkDocumentEntity | unknown): DocumentToken[] {
+/**
+ * Normalizes UiPath DOM words into LoopDoc OCR document tokens.
+ * Invalid page or box geometry is excluded without affecting valid siblings.
+ */
+export function normalizeDocumentTokens(
+  documentObjectModel: SdkDocumentEntity | unknown,
+  warnings?: DocumentTokenWarningCollector
+): DocumentToken[] {
   const tokens: DocumentToken[] = [];
   let tokenIndex = 0;
 
   arrayProp<SdkPage | UiPathObject>(documentObjectModel, 'pages', 'Pages').forEach((page, pageIndex) => {
     const size = pageSize(page);
-    if (!size) return;
+    if (!size) {
+      invalidGeometryWarning(warnings, ['Pages', pageIndex, 'Size']);
+      return;
+    }
 
     const currentPage = pageNumber(page, pageIndex);
-    arrayProp<SdkPageSection | UiPathObject>(page, 'sections', 'Sections').forEach((section) => {
-      arrayProp<SdkWordGroup | UiPathObject>(section, 'wordGroups', 'WordGroups').forEach((group) => {
-        arrayProp<SdkWord | UiPathObject>(group, 'words', 'Words').forEach((word) => {
-          const token = tokenFromWord(word, currentPage, size, tokenIndex);
+    if (typeof currentPage !== 'number' || !Number.isInteger(currentPage) || currentPage < 0) {
+      invalidGeometryWarning(warnings, ['Pages', pageIndex, 'PageIndex']);
+      return;
+    }
+    arrayProp<SdkPageSection | UiPathObject>(page, 'sections', 'Sections').forEach((section, sectionIndex) => {
+      arrayProp<SdkWordGroup | UiPathObject>(section, 'wordGroups', 'WordGroups').forEach((group, groupIndex) => {
+        arrayProp<SdkWord | UiPathObject>(group, 'words', 'Words').forEach((word, wordIndex) => {
+          const token = tokenFromWord(
+            word,
+            currentPage,
+            size,
+            tokenIndex,
+            warnings,
+            ['Pages', pageIndex, 'Sections', sectionIndex, 'WordGroups', groupIndex, 'Words', wordIndex]
+          );
           tokenIndex += 1;
           if (token) tokens.push(token);
         });

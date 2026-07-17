@@ -13,6 +13,18 @@ import { sdkExtractionResultFromRaw } from '../adapters/uipath/sdkNormalize';
 
 export type ExtractionResult = DuFramework.ExtractionResult;
 
+/**
+ * Extraction result accepted at the validation upload boundary.
+ *
+ * The SDK form is used while normalizing for review. The preserved raw form
+ * is intentionally accepted for output so bare PascalCase artifacts retain
+ * their original casing and unknown properties during serialization.
+ */
+export type UploadExtractionResult = ExtractionResult | Record<string, unknown>;
+
+/** Casing used by the bare extraction result artifact. */
+export type ExtractionResultCasing = 'camel' | 'pascal';
+
 export interface BucketClient {
   /** Returns a signed read URI for a bucket path. */
   getReadUri(options: {
@@ -41,9 +53,14 @@ export interface ParsedJsonArtifact<T> {
   jsonFileName: string;
 }
 
+/** Artifacts required to initialize a UiPath validation review. */
 export interface LoadedValidationArtifacts {
-  /** Original automatic extraction result to patch during submit. */
+  /** CamelCase SDK view of the extraction result used for normalization. */
   extractionResult: ExtractionResult;
+  /** Untouched bare extraction result used as the output patch source. */
+  sourceExtractionResult: Record<string, unknown>;
+  /** Casing profile of the original bare extraction result. */
+  extractionResultCasing: ExtractionResultCasing;
   /** Parsed automatic extraction artifact metadata. */
   extractionArtifact: ParsedJsonArtifact<unknown>;
   /** Optional taxonomy artifact. */
@@ -314,14 +331,42 @@ export async function downloadJsonArtifact<T = unknown>(
   return { path, ...parsed };
 }
 
-function extractionResultFromArtifact(value: unknown): ExtractionResult {
+/**
+ * Returns whether a value can serve as a UiPath results-document root.
+ */
+function isUsableResultsDocument(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+/**
+ * Converts a bare validation extraction artifact into its SDK view and output profile.
+ * Wrappers are intentionally unsupported here so validation output is always bare.
+ */
+function extractionResultFromArtifact(
+  value: unknown
+): Pick<
+  LoadedValidationArtifacts,
+  'extractionResult' | 'sourceExtractionResult' | 'extractionResultCasing'
+> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Automatic extraction artifact did not contain a UiPath extraction result.');
+  }
+
+  const sourceExtractionResult = value as Record<string, unknown>;
+  const extractionResultCasing: ExtractionResultCasing = isUsableResultsDocument(sourceExtractionResult.ResultsDocument)
+    ? 'pascal'
+    : isUsableResultsDocument(sourceExtractionResult.resultsDocument)
+      ? 'camel'
+      : (() => {
+        throw new Error('Automatic extraction artifact did not contain a UiPath extraction result.');
+      })();
   const extractionResult = sdkExtractionResultFromRaw(value);
 
   if (!extractionResult) {
     throw new Error('Automatic extraction artifact did not contain a UiPath extraction result.');
   }
 
-  return extractionResult;
+  return { extractionResult, sourceExtractionResult, extractionResultCasing };
 }
 
 function mediaTypeFromPath(path: string): 'image' | 'pdf' | null {
@@ -447,8 +492,10 @@ export async function loadValidationArtifacts(
     optionalFallback: !explicitDocumentPath,
   });
 
+  const extractionResult = extractionResultFromArtifact(extractionArtifact.value);
+
   return {
-    extractionResult: extractionResultFromArtifact(extractionArtifact.value),
+    ...extractionResult,
     extractionArtifact,
     taxonomy: await maybeDownloadJson(data, data.taxonomyPath, buckets),
     documentObjectModel: await maybeDownloadJson(data, data.documentObjectModelPath, buckets),
@@ -464,7 +511,7 @@ export async function loadValidationArtifacts(
 export async function uploadValidatedExtractionResult(
   data: ContentValidationData,
   buckets: BucketClient,
-  extractionResult: ExtractionResult,
+  extractionResult: UploadExtractionResult,
   template: Pick<ParsedJsonArtifact<unknown>, 'zipped' | 'jsonFileName'>
 ): Promise<string> {
   assertBucketContext(data);
@@ -474,7 +521,7 @@ export async function uploadValidatedExtractionResult(
   }
 
   const content = buildJsonArtifactBytes(extractionResult, {
-    zipped: template.zipped || outputPath.toLowerCase().endsWith('.zip'),
+    zipped: template.zipped,
     jsonFileName: template.jsonFileName || 'validatedExtractionResults.json',
   });
   const result = await buckets.uploadFile({

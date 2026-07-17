@@ -7,6 +7,7 @@ import { useReviewPreferencesStore } from '@/store/useReviewPreferencesStore';
 import type { NormalizedBBox } from '@/types/canonical';
 import { focusBboxForPage, unionBboxes } from '@/lib/bboxes';
 import { businessRuleBboxes } from '@/lib/businessRules';
+import { findGroupComponent } from '@/lib/fieldGroups';
 import { cn } from '@/lib/utils';
 import BboxOverlay from './BboxOverlay';
 import PdfPageCanvas from './PdfPageCanvas';
@@ -16,18 +17,18 @@ import ValidationPopover from './ValidationPopover';
 const VIEWER_PADDING = 16;
 
 const SHORTCUTS: { keys: string[]; description: string }[] = [
-  { keys: ['Tab'], description: 'Next field / cell' },
-  { keys: ['Shift', 'Tab'], description: 'Previous field / cell' },
+  { keys: ['Tab'], description: 'Next review target' },
+  { keys: ['Shift', 'Tab'], description: 'Previous review target' },
   { keys: ['Enter'], description: 'Verify and advance' },
-  { keys: ['Shift', 'Enter'], description: 'Verify entire row and advance' },
-  { keys: ['L'], description: 'Link selected words' },
-  { keys: ['Shift', 'M'], description: 'Mark missing and advance' },
+  { keys: ['Shift', 'Enter'], description: 'Verify row/group occurrence and advance' },
+  { keys: ['Alt', 'L'], description: 'Link selected words' },
+  { keys: ['Alt', 'Shift', 'M'], description: 'Mark missing and advance' },
   { keys: ['⌘Z'], description: 'Restore original value' },
   { keys: ['Ctrl', 'Enter'], description: 'Submit validation' },
   { keys: ['Shift', 'F'], description: 'Toggle low-confidence filter' },
   { keys: ['['], description: 'Previous page' },
   { keys: [']'], description: 'Next page' },
-  { keys: ['Esc'], description: 'Close popover' },
+  { keys: ['Esc'], description: 'Back / close editor' },
 ];
 
 function KeyboardLegend({ onClose }: { onClose: () => void }) {
@@ -118,11 +119,19 @@ function activeFieldNeedsSearchView(
   return Boolean(field && field.isMissing && field.bboxes.length === 0);
 }
 
+/** Returns true when an active group component needs page-level search instead of bbox focus. */
+function activeGroupComponentNeedsSearchView(
+  component: import('@/types/canonical').CanonicalGroupComponent | null
+): boolean {
+  return Boolean(component && component.isMissing && component.bboxes.length === 0);
+}
+
 function activeBbox(
   document: ReturnType<typeof useDocumentStore.getState>['document'],
   activeRuleId: string | null,
   activeFieldId: string | null,
   activeCell: ActiveCell | null,
+  activeGroupComponent: import('@/types/canonical').CanonicalGroupComponent | null,
   currentPage: number
 ): NormalizedBBox | undefined {
   if (!document) return undefined;
@@ -142,6 +151,11 @@ function activeBbox(
       field.bboxes[0] ??
       fallbackActiveBbox(currentPage)
     );
+  }
+
+  if (activeGroupComponent) {
+    const component = activeGroupComponent;
+    return focusBboxForPage(component.bboxes, currentPage) ?? component.bboxes[0] ?? fallbackActiveBbox(currentPage);
   }
 
   if (!activeCell) return undefined;
@@ -275,18 +289,28 @@ function scrollElementIntoView(
 }
 
 export default function DocumentViewer() {
-  const document = useDocumentStore((s) => s.document);
+  const documentId = useDocumentStore((s) => s.document?.documentId);
+  const fields = useDocumentStore((s) => s.document?.fields);
+  const tables = useDocumentStore((s) => s.document?.tables);
+  const businessRules = useDocumentStore((s) => s.document?.businessRules);
+  const pageCount = useDocumentStore((s) => s.document?.pageCount ?? 1);
   const mediaUrl = useDocumentStore((s) => s.mediaUrl);
   const mediaType = useDocumentStore((s) => s.mediaType);
   const currentPage = useDocumentStore((s) => s.currentPage);
   const activeRuleId = useDocumentStore((s) => s.activeRuleId);
   const activeFieldId = useDocumentStore((s) => s.activeFieldId);
   const activeCell = useDocumentStore((s) => s.activeCell);
+  const activeGroupComponentId = useDocumentStore((s) => s.activeGroupComponentId);
   const focusRequestId = useDocumentStore((s) => s.focusRequestId);
   const hasTokenSelection = useDocumentStore(
     (s) => s.tokenSelection.tokenIds.length > 0 || Boolean(s.tokenSelection.bbox)
   );
   const setCurrentPage = useDocumentStore((s) => s.setCurrentPage);
+  const document = useMemo(() =>
+    documentId && fields && tables
+      ? ({ documentId, fields, tables, businessRules } as ReturnType<typeof useDocumentStore.getState>['document'])
+      : null,
+  [businessRules, documentId, fields, tables]);
 
   const focusMode = useReviewPreferencesStore((s) => s.focusMode);
   const setFocusMode = useReviewPreferencesStore((s) => s.setFocusMode);
@@ -382,10 +406,14 @@ export default function DocumentViewer() {
     if (!focusMode) return;
     if (focusRequestId === 0 || lastValidationZoomRequest.current === focusRequestId) return;
 
+    const sourceDocument = useDocumentStore.getState().document;
+    const activeGroupComponent = activeGroupComponentId && sourceDocument
+      ? findGroupComponent(sourceDocument, activeGroupComponentId)
+      : null;
     const shouldUseMissingFieldSearchView = activeFieldNeedsSearchView(
       document,
       activeFieldId
-    );
+    ) || activeGroupComponentNeedsSearchView(activeGroupComponent);
     if (shouldUseMissingFieldSearchView) {
       lastValidationZoomRequest.current = focusRequestId;
       setZoomMode('fit');
@@ -393,7 +421,14 @@ export default function DocumentViewer() {
       return;
     }
 
-    const bbox = activeBbox(document, activeRuleId, activeFieldId, activeCell, currentPage);
+    const bbox = activeBbox(
+      document,
+      activeRuleId,
+      activeFieldId,
+      activeCell,
+      activeGroupComponent,
+      currentPage
+    );
     if (!bbox || !pageSize) return;
 
     lastValidationZoomRequest.current = focusRequestId;
@@ -401,13 +436,36 @@ export default function DocumentViewer() {
     setManualZoom(newZoom);
     setZoomMode('manual');
     setValidationZoom('manual', newZoom);
-  }, [activeCell, activeFieldId, activeRuleId, currentPage, document, fitScale, focusMode, focusRequestId, pageSize, setValidationZoom]);
+  }, [
+    activeCell,
+    activeFieldId,
+    activeGroupComponentId,
+    activeRuleId,
+    currentPage,
+    document,
+    fitScale,
+    focusMode,
+    focusRequestId,
+    pageSize,
+    setValidationZoom,
+  ]);
 
   // Focus engine: keep the active field or table cell visible in the source document.
   useEffect(() => {
     if (!focusMode || !document || !containerRef.current || (mediaUrl && !mediaPageReady)) return;
 
-    const bbox = activeBbox(document, activeRuleId, activeFieldId, activeCell, currentPage);
+    const sourceDocument = useDocumentStore.getState().document;
+    const activeGroupComponent = activeGroupComponentId && sourceDocument
+      ? findGroupComponent(sourceDocument, activeGroupComponentId)
+      : null;
+    const bbox = activeBbox(
+      document,
+      activeRuleId,
+      activeFieldId,
+      activeCell,
+      activeGroupComponent,
+      currentPage
+    );
     if (!bbox) return;
 
     if (bbox.page !== currentPage) {
@@ -441,10 +499,22 @@ export default function DocumentViewer() {
       if (secondFrameId !== null) window.cancelAnimationFrame(secondFrameId);
       if (timeoutId !== null) window.clearTimeout(timeoutId);
     };
-  }, [activeFieldId, activeCell, activeRuleId, document, currentPage, focusMode, focusRequestId, mediaPageReady, mediaUrl, setCurrentPage, zoomScale]);
+  }, [
+    activeFieldId,
+    activeCell,
+    activeGroupComponentId,
+    activeRuleId,
+    document,
+    currentPage,
+    focusMode,
+    focusRequestId,
+    mediaPageReady,
+    mediaUrl,
+    setCurrentPage,
+    zoomScale,
+  ]);
 
-  const pageCount = document?.pageCount ?? 1;
-  const showTokenTargetHint = hasTokenSelection && !activeFieldId && !activeCell;
+  const showTokenTargetHint = hasTokenSelection && !activeFieldId && !activeCell && !activeGroupComponentId;
   const contentMinWidth = rotatedPageSize ? rotatedPageSize.width + VIEWER_PADDING * 2 : undefined;
   const contentMinHeight = rotatedPageSize ? rotatedPageSize.height + VIEWER_PADDING * 2 : undefined;
 
@@ -607,8 +677,8 @@ export default function DocumentViewer() {
                   {document && mediaPageReady && (
                     <>
                       <TokenSelectionOverlay currentPage={currentPage} />
-                      <BboxOverlay document={document} currentPage={currentPage} />
-                      <ValidationPopover document={document} currentPage={currentPage} />
+                      <BboxOverlay currentPage={currentPage} />
+                      <ValidationPopover currentPage={currentPage} />
                     </>
                   )}
                 </div>
@@ -651,8 +721,8 @@ export default function DocumentViewer() {
                   {document && mediaPageReady && (
                     <>
                       <TokenSelectionOverlay currentPage={currentPage} />
-                      <BboxOverlay document={document} currentPage={currentPage} />
-                      <ValidationPopover document={document} currentPage={currentPage} />
+                      <BboxOverlay currentPage={currentPage} />
+                      <ValidationPopover currentPage={currentPage} />
                     </>
                   )}
                 </div>
@@ -669,7 +739,7 @@ export default function DocumentViewer() {
         {showTokenTargetHint && (
           <div className="pointer-events-none sticky bottom-3 z-20 flex justify-center px-4">
             <p className="review-chip border-[color:var(--workspace-border)] bg-[var(--workspace-overlay)] text-[var(--workspace-text)] shadow-[var(--workspace-shadow)]">
-              Select a field or cell before linking
+              Select a field, group component, or cell before linking
             </p>
           </div>
         )}
@@ -694,8 +764,8 @@ function NoMediaPlaceholder({
       >
         {hasDocument && document && (
           <>
-            <BboxOverlay document={document} currentPage={currentPage} />
-            <ValidationPopover document={document} currentPage={currentPage} />
+            <BboxOverlay currentPage={currentPage} />
+            <ValidationPopover currentPage={currentPage} />
           </>
         )}
       </div>

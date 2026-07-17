@@ -1,0 +1,222 @@
+{
+  "DocumentId": "synthetic-field-group-document",
+  "ResultsDocument": {
+    "DocumentTypeId": "packet",
+    "DocumentTypeName": "Insurance packet",
+    "Bounds": {
+      "PageCount": 2
+    },
+    "Fields": [
+      {
+        "FieldId": "documents",
+        "FieldName": "Documents",
+        "FieldType": "FieldGroup",
+        "OperatorConfirmed": false,
+        "GroupExtension": "retain-documents-group",
+        "Values": [
+          {
+            "OccurrenceExtension": "first-document",
+            "Components": [
+              {
+                "FieldId": "document_index",
+                "FieldName": "Document index",
+                "FieldType": "Number",
+                "OperatorConfirmed": true,
+                "Values": [
+                  {
+                    "Value": "1",
+                    "UnformattedValue": "1",
+                    "Confidence": 0.99,
+                    "OperatorConfirmed": true,
+                    "Reference": {
+                      "Tokens": [
+                        {
+                          "Page": 0,
+                          "PageWidth": 1000,
+                          "PageHeight": 2000,
+                          "TextStartIndex": 0,
+                          "TextLength": 1,
+                          "Boxes": [[100, 50, 20, 30]]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "FieldId": "document_type",
+                "FieldName": "Document type",
+                "FieldType": "Text",
+                "ValidatorNotes": "classified from heading",
+                "Values": [
+                  {
+                    "Value": "Application",
+                    "UnformattedValue": "Application",
+                    "Confidence": 0.88,
+                    "DerivedFields": [{ "Name": "document-category", "Value": "application" }],
+                    "Reference": {
+                      "Tokens": [
+                        {
+                          "Page": 0,
+                          "PageWidth": 1000,
+                          "PageHeight": 2000,
+                          "TextStartIndex": 2,
+                          "TextLength": 11,
+                          "Boxes": [[140, 50, 160, 30]]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "FieldId": "page_range",
+                "FieldName": "Page range",
+                "FieldType": "Text",
+                "IsMissing": true,
+                "Values": []
+              }
+            ]
+          },
+          {
+            "OccurrenceExtension": "second-document",
+            "Components": [
+              {
+                "FieldId": "document_index",
+                "FieldName": "Document index",
+                "FieldType": "Number",
+                "Values": [
+                  {
+                    "Value": "2",
+                    "UnformattedValue": "2",
+                    "Confidence": 0.93,
+                    "Reference": {
+                      "Tokens": [
+                        {
+                          "Page": 1,
+                          "PageWidth": 1000,
+                          "PageHeight": 2000,
+                          "TextStartIndex": 70,
+                          "TextLength": 1,
+                          "Boxes": [[100, 50, 20, 30]]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "FieldId": "document_type",
+                "FieldName": "Document type",
+                "FieldType": "Text",
+                "Values": [
+                  {
+                    "Value": "Policy",
+                    "UnformattedValue": "Policy",
+                    "Confidence": 0.81,
+                    "Reference": {
+                      "Tokens": [
+                        {
+                          "Page": 1,
+                          "PageWidth": 1000,
+                          "PageHeight": 2000,
+                          "TextStartIndex": 72,
+                          "TextLength": 6,
+                          "Boxes": [[140, 50, 80, 30]]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "FieldId": "page_range",
+                "FieldName": "Page range",
+                "FieldType": "Text",
+                "Values": [
+                  {
+                    "Value": "2-3",
+                    "UnformattedValue": "2-3",
+                    "Confidence": 0.77
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "FieldId": "packet_level",
+        "FieldName": "Packet Level",
+        "FieldType": "FieldGroup",
+        "GroupExtension": "retain-packet-group",
+        "Values": [
+          {
+            "OccurrenceExtension": "packet-summary",
+            "Components": [
+              {
+                "FieldId": "policy_number",
+                "FieldName": "Policy number",
+                "FieldType": "Text",
+                "LeafExtension": "retain-policy-leaf",
+                "Values": [
+                  {
+                    "Value": "PL-12345",
+                    "UnformattedValue": "PL-12345",
+                    "Confidence": 0.96,
+                    "Reference": {
+                      "Tokens": [
+                        {
+                          "Page": 0,
+                          "PageWidth": 1000,
+                          "PageHeight": 2000,
+                          "TextStartIndex": 20,
+                          "TextLength": 8,
+                          "Boxes": [[300, 100, 120, 30]]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "FieldId": "customer_name",
+                "FieldName": "Customer name",
+                "FieldType": "Name",
+                "Values": [
+                  {
+                    "Value": "Alex Morgan",
+                    "UnformattedValue": "Alex Morgan",
+                    "Confidence": 0.74
+                  }
+                ]
+              },
+              {
+                "FieldId": "customer_identifier",
+                "FieldName": "Customer identifier",
+                "FieldType": "Text",
+                "Values": [
+                  {
+                    "Value": "C-42",
+                    "UnformattedValue": "C-42",
+                    "Confidence": 0.69
+                  }
+                ]
+              },
+              {
+                "FieldId": "requested_action",
+                "FieldName": "Requested action",
+                "FieldType": "Text",
+                "IsMissing": true,
+                "OperatorConfirmed": false,
+                "Values": []
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "Tables": []
+  },
+  "RootExtension": "retain-root-property"
+}
