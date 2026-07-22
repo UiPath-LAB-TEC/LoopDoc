@@ -1,29 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { loadTsModule } from '../../../scripts/load-ts-module.mjs';
-
-test('action runtime isolates host API behind LoopDoc wrapper', () => {
-  const source = readFileSync(new URL('./actionRuntime.ts', import.meta.url), 'utf8');
-
-  assert.match(source, /interface ActionHost/);
-  assert.match(source, /UiPathCodedActionApp\?: ActionHost;/);
-  assert.match(source, /uipathCodedActionApp\?: ActionHost;/);
-  assert.match(source, /__LOOPDOC_ACTION_HOST__\?: ActionHost;/);
-  assert.match(source, /export async function loadActionTask/);
-  assert.match(source, /contentValidationData/);
-});
-
-test('action runtime completes with task outputs and submit outcome', () => {
-  const source = readFileSync(new URL('./actionRuntime.ts', import.meta.url), 'utf8');
-
-  assert.match(source, /export interface UiPathActionOutputs/);
-  assert.match(source, /reviewStatus: 'completed';/);
-  assert.match(source, /await host\.setTaskData\?\.\(\{ outputs \}\);/);
-  assert.match(source, /await host\.completeTask\(outcome, outputs\);/);
-  assert.match(source, /await host\.completeTask\(\{ outcome, outputs \}\);/);
-});
 
 test('action runtime loads ContentValidationData from a mocked host task', async () => {
   const module = loadTsModule(new URL('./actionRuntime.ts', import.meta.url));

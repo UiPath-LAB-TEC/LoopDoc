@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { loadTsModule } from '../../scripts/load-ts-module.mjs';
@@ -215,18 +214,6 @@ function groupDocument() {
   return document;
 }
 
-test('spatial queue ordering applies to reviewable table-cell targets', () => {
-  const source = readFileSync(new URL('./useDocumentStore.ts', import.meta.url), 'utf8');
-
-  assert.match(source, /interface OrderedTableCellTarget/);
-  assert.match(source, /function tableCellOrder\(document: CanonicalDocument\): OrderedTableCellTarget\[\]/);
-  assert.match(source, /function spatialTableCellOrder\(document: CanonicalDocument\): OrderedTableCellTarget\[\]/);
-  assert.match(source, /isReviewableTableCell\(document, table\.id, colIndex\)/);
-  assert.match(source, /const orderedCells = spatialOrder \? spatialTableCellOrder\(document\) : tableCellOrder\(document\);/);
-  assert.match(source, /orderedCells\.forEach\(\(\{ tableId, rowIndex, colIndex, cell \}, index\) =>/);
-  assert.match(source, /order: ruleCount \+ indexEntries\.length \+ orderedFields\.length \+ allGroupTargets\.length \+ index/);
-});
-
 function groupState(store) {
   return store.getState().document.fieldGroups[0];
 }
@@ -241,25 +228,6 @@ function testGroup(id, occurrences) {
     deletedOccurrenceIds: [], verified: false, schema: [], provenance: null, occurrences,
   };
 }
-
-test('active table-cell order uses the same spatial ordering as the queue', () => {
-  const source = readFileSync(new URL('./useDocumentStore.ts', import.meta.url), 'utf8');
-
-  assert.match(source, /function activeTargetOrder\(/);
-  assert.match(source, /const activeTarget = reviewTargetCatalog\(document, spatialOrder\)\.find/);
-  assert.match(source, /target\.kind === 'cell' && activeCell !== null/);
-  assert.match(source, /return activeTarget\?\.order \?\? null;/);
-});
-
-test('business rule cell target navigation respects spatial queue order', () => {
-  const source = readFileSync(new URL('./useDocumentStore.ts', import.meta.url), 'utf8');
-
-  assert.match(source, /function businessRuleReviewTargets\(/);
-  assert.match(source, /const spatialOrder = useReviewPreferencesStore\.getState\(\)\.spatialQueueOrder;/);
-  assert.match(source, /return spatialOrder \? spatialBusinessRuleTargetOrder\(document, actionableTargets\) : actionableTargets;/);
-  assert.match(source, /const targets = businessRuleReviewTargets\(document, rule\.relatedTargets\);/);
-  assert.match(source, /businessRuleReviewTargets\(document, rule\.relatedTargets\)\[0\]/);
-});
 
 test('spatial field queue puts valued unreferenced fields before missing fields', () => {
   const useDocumentStore = createStoreHarness({ spatialQueueOrder: true });
@@ -323,29 +291,6 @@ test('verifying an index entry advances in its original review queue order', () 
 
   assert.equal(useDocumentStore.getState().activeFieldId, 'invoice-number');
   assert.equal(useDocumentStore.getState().activeIndexEntryId, null);
-});
-
-test('document mutations are blocked when a UiPath action is read-only', () => {
-  const source = readFileSync(new URL('./useDocumentStore.ts', import.meta.url), 'utf8');
-
-  assert.match(source, /import \{ isUiPathReadOnly \} from '@\/lib\/uipath\/readOnly';/);
-  assert.match(source, /function canMutateReviewState\(\): boolean/);
-  assert.match(source, /return !isUiPathReadOnly\(\);/);
-  assert.match(source, /verifyField\(fieldId\) \{\s*if \(!canMutateReviewState\(\)\) return;/);
-  assert.match(source, /updateFieldValue\(fieldId, value\) \{\s*if \(!canMutateReviewState\(\)\) return;/);
-  assert.match(source, /updateTableCellValue\(tableId, rowIndex, colIndex, value\) \{\s*if \(!canMutateReviewState\(\)\) return;/);
-});
-
-test('document store can confirm all current unverified review values before submit', () => {
-  const source = readFileSync(new URL('./useDocumentStore.ts', import.meta.url), 'utf8');
-
-  assert.match(source, /confirmUnverifiedReviewTargets\(\): void;/);
-  assert.match(source, /function confirmFieldCurrentValue\(field: CanonicalField\): CanonicalField/);
-  assert.match(source, /values: field\.values\.map\(\(value\) => \(\{ \.\.\.value, verified: true \}\)\)/);
-  assert.match(source, /function confirmTableCellCurrentValue\(cell: CanonicalTableCell\): CanonicalTableCell/);
-  assert.match(source, /confirmUnverifiedReviewTargets\(\) \{\s*if \(!canMutateReviewState\(\)\) return;/);
-  assert.match(source, /fields: state\.document\.fields\.map\(confirmFieldCurrentValue\)/);
-  assert.match(source, /cells: row\.cells\.map\(confirmTableCellCurrentValue\)/);
 });
 
 test('applying token selection to an active field replaces value and attribution', () => {

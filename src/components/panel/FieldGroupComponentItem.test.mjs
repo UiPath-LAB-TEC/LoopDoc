@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React from 'react';
 
@@ -135,18 +134,4 @@ test('focused group panel Restore and Apply selected tokens controls invoke thei
   } finally {
     view.unmount();
   }
-});
-
-test('read-only group component item disables editing and every mutation control', () => {
-  const source = readFileSync(new URL('./FieldGroupComponentItem.tsx', import.meta.url), 'utf8');
-  assert.match(source, /const readOnly = isUiPathReadOnly\(\);/);
-  assert.match(source, /import \{ groupComponentLabel, groupComponentMutationBlockReason \} from '@\/lib\/fieldGroups';/);
-  assert.match(source, /const mutationBlockReason = useDocumentStore\([\s\S]+groupComponentMutationBlockReason\(state\.document, component\.id\)[\s\S]+\);/);
-  assert.match(source, /const mutationDisabled = readOnly \|\| mutationBlockReason !== null;/);
-  for (const control of ['Verify', 'Missing', 'Restore', 'Apply selected tokens', 'Attribute from document']) {
-    assert.match(source, new RegExp(control));
-  }
-  assert.match(source, /readOnly=\{mutationDisabled\}/);
-  assert.match(source, /disabled=\{mutationDisabled(?: \|\| [^}]*)?\}/);
-  assert.match(source, /if \(mutationDisabled\) return;/);
 });

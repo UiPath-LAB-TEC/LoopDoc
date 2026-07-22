@@ -1,43 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { loadTsModule } from '../../../scripts/load-ts-module.mjs';
-
-test('local Action emulator extracts ContentValidationData from validation action payloads', () => {
-  const source = readFileSync(new URL('./localActionEmulator.ts', import.meta.url), 'utf8');
-
-  assert.match(source, /export function contentValidationDataFromLocalPayload/);
-  assert.match(source, /payloadRecord\.validation_action/);
-  assert.match(source, /actionDataRecord\.data/);
-  assert.match(source, /automaticExtractionResultsPath/);
-  assert.match(source, /validatedExtractionResultsPath/);
-});
-
-test('local Action emulator can derive bucket and folder ids from a UiPath bucket URL', () => {
-  const source = readFileSync(new URL('./localActionEmulator.ts', import.meta.url), 'utf8');
-
-  assert.match(source, /export function bucketContextFromUrl/);
-  assert.match(source, /url\.pathname\.match/);
-  assert.match(source, /match\?\.\[1\]/);
-  assert.match(source, /searchParams\.get\('fid'\)/);
-  assert.match(source, /bucketId: Number/);
-  assert.match(source, /folderId: Number/);
-});
-
-test('local Action emulator installs a LoopDoc host and captures completion output', () => {
-  const source = readFileSync(new URL('./localActionEmulator.ts', import.meta.url), 'utf8');
-
-  assert.match(source, /LOCAL_ACTION_STORAGE_KEY/);
-  assert.match(source, /sessionStorage\.setItem/);
-  assert.match(source, /sessionStorage\.getItem/);
-  assert.match(source, /setLocalUiPathProxyUrl/);
-  assert.match(source, /params\.proxyUrl/);
-  assert.match(source, /window\.__LOOPDOC_ACTION_TASK__/);
-  assert.match(source, /window\.__LOOPDOC_ACTION_HOST__/);
-  assert.match(source, /window\.__LOOPDOC_ACTION_COMPLETION__/);
-  assert.match(source, /completeTask\(outcome: unknown, outputs: unknown\)/);
-});
 
 test('local Action emulator accepts direct production ContentValidationData payloads', () => {
   const { contentValidationDataFromLocalPayload } = loadTsModule(

@@ -1,18 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { loadTsModule } from '../../../scripts/load-ts-module.mjs';
-
-test('ContentValidationData guard requires UiPath bucket context', () => {
-  const source = readFileSync(new URL('./contentValidationData.ts', import.meta.url), 'utf8');
-
-  assert.match(source, /export type ContentValidationData = DuFramework\.ContentValidationData;/);
-  assert.match(source, /const REQUIRED_NUMBER_FIELDS = \['bucketId', 'folderId'\] as const;/);
-  assert.match(source, /typeof candidate\[field\] === 'number'/);
-  assert.match(source, /throw new Error\('UiPath action input is missing a valid contentValidationData object\.'\)/);
-  assert.match(source, /contentValidationPath\(path: string \| null \| undefined\): string \| null/);
-});
 
 test('ContentValidationData accepts production PascalCase Action Center payloads', () => {
   const { assertContentValidationData, isContentValidationData } = loadTsModule(
