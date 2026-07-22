@@ -77,6 +77,40 @@ test('validation artifacts use a local proxy bucket client when configured', () 
   assert.match(source, /new Buckets\(await getUiPathSdk\(\)\)/);
 });
 
+test('UiPath SDK uses the Action Center session without OAuth initialization', async () => {
+  let initializeCalls = 0;
+  const module = loadTsModule(new URL('./validationArtifacts.ts', import.meta.url), {
+    require: {
+      fflate: { strFromU8, strToU8, unzipSync, zipSync },
+      '@uipath/uipath-typescript/core': {
+        UiPath: class UiPath {
+          async initialize() {
+            initializeCalls += 1;
+          }
+        },
+      },
+      '@uipath/uipath-typescript/buckets': { Buckets: class Buckets {} },
+      './contentValidationData': {
+        contentValidationPath: (path) => path || null,
+        hasBucketContext: () => true,
+      },
+      './localProxy': {
+        getLocalUiPathArtifactBaseUrl: () => null,
+        getLocalUiPathProxyUrl: () => null,
+      },
+      '../adapters/uipath/sdkNormalize': {
+        sdkExtractionResultFromRaw: (value) => value,
+      },
+    },
+  });
+
+  const first = await module.getUiPathSdk();
+  const second = await module.getUiPathSdk();
+
+  assert.equal(first, second);
+  assert.equal(initializeCalls, 0);
+});
+
 test('validation artifacts can use local public artifacts without the proxy', async () => {
   const window = {};
   const module = loadTsModule(new URL('./validationArtifacts.ts', import.meta.url), {
