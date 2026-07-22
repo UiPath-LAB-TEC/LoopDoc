@@ -176,6 +176,34 @@ test('validation artifacts parse UiPath text zips with txt entries', () => {
   assert.equal(module.parseTextArtifactBytes(bytes), 'hello world');
 });
 
+test('validation artifact loader isolates a null OCR DOM while retaining extraction and text', async () => {
+  const extractionBytes = strToU8(JSON.stringify({ ResultsDocument: {} }));
+  const domBytes = strToU8('null');
+  const textBytes = strToU8('OCR text');
+  const module = loadValidationArtifactsModule(async (uri) => {
+    if (uri === 'automatic.json') return { ok: true, blob: async () => new Blob([extractionBytes]) };
+    if (uri === 'dom.json') return { ok: true, blob: async () => new Blob([domBytes]) };
+    if (uri === 'text.txt') return { ok: true, blob: async () => new Blob([textBytes]) };
+    return { ok: false, status: 404 };
+  });
+  const buckets = {
+    getReadUri: async ({ path }) => ({ uri: path, httpMethod: 'GET', headers: {} }),
+  };
+
+  const loaded = await module.loadValidationArtifacts({
+    bucketId: 1,
+    folderId: 2,
+    automaticExtractionResultsPath: 'automatic.json',
+    documentObjectModelPath: 'dom.json',
+    textPath: 'text.txt',
+  }, buckets);
+
+  assert.ok(loaded.extractionResult.resultsDocument);
+  assert.equal(loaded.documentObjectModel, null);
+  assert.equal(loaded.text, 'OCR text');
+  assert.deepEqual(JSON.parse(JSON.stringify(loaded.ocrArtifactIssues)), ['unusable-ocr-dom']);
+});
+
 test('field-group fixture is a bare PascalCase result with representative source evidence', () => {
   const fixture = readFieldGroupFixture();
   const fields = fixture.ResultsDocument.Fields;

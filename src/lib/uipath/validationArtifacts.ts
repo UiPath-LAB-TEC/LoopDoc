@@ -25,6 +25,15 @@ export type UploadExtractionResult = ExtractionResult | Record<string, unknown>;
 /** Casing used by the bare extraction result artifact. */
 export type ExtractionResultCasing = 'camel' | 'pascal';
 
+/** Non-blocking failures encountered while loading Action OCR artifacts. */
+export type OcrArtifactIssue =
+  | 'missing-ocr-text'
+  | 'missing-ocr-dom'
+  | 'unreadable-ocr-text'
+  | 'unreadable-ocr-dom'
+  /** OCR DOM downloaded and parsed successfully, but its JSON value was null. */
+  | 'unusable-ocr-dom';
+
 export interface BucketClient {
   /** Returns a signed read URI for a bucket path. */
   getReadUri(options: {
@@ -69,6 +78,8 @@ export interface LoadedValidationArtifacts {
   documentObjectModel: unknown | null;
   /** Optional OCR text artifact. */
   text: string | null;
+  /** Non-blocking failures encountered while loading OCR text and DOM artifacts. */
+  ocrArtifactIssues: OcrArtifactIssue[];
   /** Object URL for the document media when available. */
   documentMediaUrl: string | null;
   /** Media type inferred for the document viewer. */
@@ -473,6 +484,37 @@ async function maybeDownloadText(
   return parseTextArtifactBytes(await blobToBytes(await downloadBucketBlob(data, artifactPath, buckets)));
 }
 
+/** Loads OCR text and DOM independently so either failure remains non-blocking; a null DOM is unusable. */
+async function loadOcrArtifacts(
+  data: ContentValidationData,
+  buckets: BucketClient
+): Promise<Pick<LoadedValidationArtifacts, 'documentObjectModel' | 'text' | 'ocrArtifactIssues'>> {
+  const documentObjectModelPath = contentValidationPath(data.documentObjectModelPath);
+  const textPath = contentValidationPath(data.textPath);
+  const [documentObjectModel, text] = await Promise.all([
+    documentObjectModelPath
+      ? maybeDownloadJson(data, documentObjectModelPath, buckets)
+        .then((value) => value === null
+          ? { value, issue: 'unusable-ocr-dom' as const }
+          : { value, issue: null })
+        .catch(() => ({ value: null, issue: 'unreadable-ocr-dom' as const }))
+      : Promise.resolve({ value: null, issue: 'missing-ocr-dom' as const }),
+    textPath
+      ? maybeDownloadText(data, textPath, buckets)
+        .then((value) => ({ value, issue: null }))
+        .catch(() => ({ value: null, issue: 'unreadable-ocr-text' as const }))
+      : Promise.resolve({ value: null, issue: 'missing-ocr-text' as const }),
+  ]);
+
+  return {
+    documentObjectModel: documentObjectModel.value,
+    text: text.value,
+    ocrArtifactIssues: [documentObjectModel.issue, text.issue].filter(
+      (issue): issue is OcrArtifactIssue => issue !== null
+    ),
+  };
+}
+
 /**
  * Loads the UiPath validation artifacts required by LoopDoc.
  */
@@ -493,13 +535,13 @@ export async function loadValidationArtifacts(
   });
 
   const extractionResult = extractionResultFromArtifact(extractionArtifact.value);
+  const ocrArtifacts = await loadOcrArtifacts(data, buckets);
 
   return {
     ...extractionResult,
     extractionArtifact,
     taxonomy: await maybeDownloadJson(data, data.taxonomyPath, buckets),
-    documentObjectModel: await maybeDownloadJson(data, data.documentObjectModelPath, buckets),
-    text: await maybeDownloadText(data, data.textPath, buckets),
+    ...ocrArtifacts,
     documentMediaUrl: documentMedia.url,
     documentMediaType: documentMedia.type,
   };

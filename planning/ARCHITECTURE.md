@@ -9,8 +9,14 @@
 ## UiPath artifact transport
 
 - **Interfaces:** `loadValidationArtifacts`, `uploadValidatedExtractionResult`, `ParsedJsonArtifact`, `LoadedValidationArtifacts`.
-- **Behavior:** reads plain/ZIP bare extraction results, retains the untouched raw source and casing profile, supplies an SDK normalization view, and preserves packaging/member naming on upload.
+- **Behavior:** reads plain/ZIP bare extraction results, retains the untouched raw source and casing profile, loads Action `TextPath` and DOM artifacts with their original ownership, supplies an SDK normalization view, and preserves packaging/member naming on upload.
 - **Dependencies:** UiPath Buckets SDK, `fflate`, content-validation paths, UiPath adapter parser.
+
+## Raw OCR text viewer
+
+- **Interfaces:** `src/lib/rawOcrText.ts`, `useUiPathValidationStore`, `DocumentViewer`.
+- **Behavior:** derives current-page OCR by strict direct slicing of the original Action text using coherent DOM page `IndexInText` boundaries; it never reconstructs or normalizes text. The validation store retains Action-only OCR/DOM state, while the viewer owns transient source/OCR mode and shares `currentPage` across presentations. OCR renders inert read-only text with no spatial overlays; unavailable or incoherent OCR produces non-blocking warnings.
+- **Dependencies:** validation artifact transport, UiPath validation lifecycle store, document viewer.
 
 ## UiPath recursive normalizer
 

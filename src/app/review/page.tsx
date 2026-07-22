@@ -134,6 +134,7 @@ export default function ReviewPage() {
   const uiPathReadOnly = useUiPathValidationStore((s) => s.readOnly);
   const uiPathSubmitting = useUiPathValidationStore((s) => s.submitting);
   const uiPathSubmitError = useUiPathValidationStore((s) => s.submitError);
+  const ocrWarnings = useUiPathValidationStore((s) => s.ocrWarnings);
   const submitUiPathReview = useUiPathValidationStore((s) => s.submitUiPathReview);
   const resetUiPath = useUiPathValidationStore((s) => s.resetUiPath);
   const isUiPathMode = uiPathMode === 'uipath';
@@ -625,6 +626,22 @@ export default function ReviewPage() {
         {uiPathSubmitError && (
           <div className="mb-2 rounded-md border border-[color:var(--workspace-danger-border)] bg-[var(--workspace-danger-soft)] px-3 py-2 text-xs text-[var(--workspace-danger-text)]">
             {uiPathSubmitError}
+          </div>
+        )}
+        {isUiPathMode && ocrWarnings.length > 0 && (
+          <div
+            role="status"
+            aria-label={`${ocrWarnings.length} non-blocking OCR warning${ocrWarnings.length !== 1 ? 's' : ''}`}
+            className="mb-2 rounded-md border border-[color:var(--workspace-warning-border)] bg-[var(--workspace-warning-soft)] px-3 py-2 text-xs text-[var(--workspace-warning-text)]"
+          >
+            <div className="mb-1 font-medium">
+              {ocrWarnings.length} OCR warning{ocrWarnings.length !== 1 ? 's' : ''} — source review and submission remain available
+            </div>
+            <ul className="review-scroll max-h-20 space-y-0.5 overflow-y-auto" aria-label="OCR warning details">
+              {ocrWarnings.map((warning, index) => (
+                <li key={`${warning}-${index}`}>{warning}</li>
+              ))}
+            </ul>
           </div>
         )}
         {warnings.length > 0 && (

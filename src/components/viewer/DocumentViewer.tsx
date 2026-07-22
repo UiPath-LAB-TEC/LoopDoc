@@ -1,9 +1,10 @@
 'use client';
 
 import { useEffect, useRef, useCallback, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Crosshair, ImageOff, Keyboard, Maximize2, RotateCw, Rows2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Crosshair, ImageOff, Keyboard, Maximize2, RotateCw, Rows2, ScanText, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { useDocumentStore } from '@/store/useDocumentStore';
 import { useReviewPreferencesStore } from '@/store/useReviewPreferencesStore';
+import { useUiPathValidationStore } from '@/store/useUiPathValidationStore';
 import type { NormalizedBBox } from '@/types/canonical';
 import { focusBboxForPage, unionBboxes } from '@/lib/bboxes';
 import { businessRuleBboxes } from '@/lib/businessRules';
@@ -13,6 +14,7 @@ import BboxOverlay from './BboxOverlay';
 import PdfPageCanvas from './PdfPageCanvas';
 import TokenSelectionOverlay from './TokenSelectionOverlay';
 import ValidationPopover from './ValidationPopover';
+import RawOcrTextPage from './RawOcrTextPage';
 
 const VIEWER_PADDING = 16;
 
@@ -88,6 +90,9 @@ const TARGET_BBOX_HEIGHT_PX = 34;
 const MISSING_VALUE_BBOX_SIZE = 0.012;
 
 type ZoomMode = 'fit' | 'manual';
+
+/** The transient presentation shown in the document viewer. */
+type PresentationMode = 'source' | 'ocr';
 
 interface ActiveCell {
   tableId: string;
@@ -306,6 +311,7 @@ export default function DocumentViewer() {
     (s) => s.tokenSelection.tokenIds.length > 0 || Boolean(s.tokenSelection.bbox)
   );
   const setCurrentPage = useDocumentStore((s) => s.setCurrentPage);
+  const rawOcrPages = useUiPathValidationStore((s) => s.rawOcrPages);
   const document = useMemo(() =>
     documentId && fields && tables
       ? ({ documentId, fields, tables, businessRules } as ReturnType<typeof useDocumentStore.getState>['document'])
@@ -320,6 +326,7 @@ export default function DocumentViewer() {
 
   const containerRef = useRef<HTMLDivElement>(null);
   const lastValidationZoomRequest = useRef<number | null>(null);
+  const consumedFocusRequest = useRef<number | null>(null);
   const isFirstMediaLoad = useRef(true);
   const [pageSize, setPageSize] = useState<{ width: number; height: number } | null>(null);
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
@@ -334,6 +341,14 @@ export default function DocumentViewer() {
   );
   const [showLegend, setShowLegend] = useState(false);
   const [rotation, setRotation] = useState(0);
+  const [presentationMode, setPresentationMode] = useState<PresentationMode>('source');
+  const rawOcrPage = rawOcrPages[currentPage];
+  const isOcrMode = presentationMode === 'ocr';
+  const hasRawOcrPage = rawOcrPages.some((page) => page.status === 'available');
+
+  useEffect(() => {
+    setPresentationMode('source');
+  }, [documentId]);
 
   const fitScale = useMemo(() => {
     if (!pageSize || viewportSize.width === 0 || viewportSize.height === 0) return 1;
@@ -403,6 +418,13 @@ export default function DocumentViewer() {
   }, []);
 
   useEffect(() => {
+    if (isOcrMode) {
+      if (focusRequestId !== 0) {
+        lastValidationZoomRequest.current = focusRequestId;
+        consumedFocusRequest.current = focusRequestId;
+      }
+      return;
+    }
     if (!focusMode) return;
     if (focusRequestId === 0 || lastValidationZoomRequest.current === focusRequestId) return;
 
@@ -446,12 +468,18 @@ export default function DocumentViewer() {
     fitScale,
     focusMode,
     focusRequestId,
+    isOcrMode,
     pageSize,
     setValidationZoom,
   ]);
 
   // Focus engine: keep the active field or table cell visible in the source document.
   useEffect(() => {
+    if (isOcrMode) {
+      if (focusRequestId !== 0) consumedFocusRequest.current = focusRequestId;
+      return;
+    }
+    if (consumedFocusRequest.current === focusRequestId) return;
     if (!focusMode || !document || !containerRef.current || (mediaUrl && !mediaPageReady)) return;
 
     const sourceDocument = useDocumentStore.getState().document;
@@ -508,6 +536,7 @@ export default function DocumentViewer() {
     currentPage,
     focusMode,
     focusRequestId,
+    isOcrMode,
     mediaPageReady,
     mediaUrl,
     setCurrentPage,
@@ -526,6 +555,7 @@ export default function DocumentViewer() {
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1.5">
             <button
+              type="button"
               className="review-button review-icon-button"
               onClick={() => setShowLegend(true)}
               title="Keyboard shortcuts"
@@ -533,13 +563,16 @@ export default function DocumentViewer() {
               <Keyboard size={13} />
             </button>
             <button
+              type="button"
               className={cn('review-button review-icon-button', focusMode && 'review-button-active')}
               onClick={() => setFocusMode(!focusMode)}
               title={focusMode ? 'Focus mode on — click to disable auto-zoom' : 'Focus mode off — click to enable auto-zoom'}
+              disabled={isOcrMode}
             >
               <Crosshair size={13} />
             </button>
             <button
+              type="button"
               className={cn(
                 'review-button gap-1 px-2 text-[11px]',
                 rowGroupPopupMode === 'group'
@@ -552,6 +585,7 @@ export default function DocumentViewer() {
                 const next = rowGroupPopupMode === 'group' ? 'single' : rowGroupPopupMode === 'single' ? 'all-off' : 'group';
                 setRowGroupPopupMode(next);
               }}
+              disabled={isOcrMode}
               title={
                 rowGroupPopupMode === 'group'
                   ? 'Popup: row group — click for single cell'
@@ -565,20 +599,34 @@ export default function DocumentViewer() {
                 {rowGroupPopupMode === 'group' ? 'all' : rowGroupPopupMode === 'single' ? 'cell' : 'off'}
               </span>
             </button>
+            <button
+              type="button"
+              className={cn('review-button review-icon-button', isOcrMode && 'review-button-active')}
+              onClick={() => setPresentationMode(isOcrMode ? 'source' : 'ocr')}
+              title={isOcrMode ? 'Show source document' : 'Show OCR text'}
+              aria-label={isOcrMode ? 'Show source document' : 'Show OCR text'}
+              aria-pressed={isOcrMode}
+              disabled={!hasRawOcrPage}
+            >
+              <ScanText size={13} />
+            </button>
           </div>
           <div className="flex items-center gap-1">
             <button
+              type="button"
               className="review-button review-icon-button"
               onClick={() => setManualZoomFromCurrent(zoomScale / ZOOM_STEP)}
-              disabled={zoomScale <= MIN_ZOOM}
+              disabled={isOcrMode || zoomScale <= MIN_ZOOM}
               title="Zoom out"
             >
               <ZoomOut size={13} />
             </button>
             <button
+              type="button"
               className={cn('review-button review-icon-button', zoomMode === 'fit' && 'review-button-active')}
               onClick={() => { setZoomMode('fit'); setValidationZoom('fit', manualZoom); }}
               title="Autofit page"
+              disabled={isOcrMode}
             >
               <Maximize2 size={12} />
             </button>
@@ -586,17 +634,20 @@ export default function DocumentViewer() {
               {zoomMode === 'fit' ? 'Fit' : `${zoomPercent}%`}
             </span>
             <button
+              type="button"
               className="review-button review-icon-button"
               onClick={() => setManualZoomFromCurrent(zoomScale * ZOOM_STEP)}
-              disabled={zoomScale >= MAX_ZOOM}
+              disabled={isOcrMode || zoomScale >= MAX_ZOOM}
               title="Zoom in"
             >
               <ZoomIn size={13} />
             </button>
             <button
+              type="button"
               className="review-button review-icon-button"
               onClick={() => setRotation((r) => (r + 90) % 360)}
               title="Rotate clockwise"
+              disabled={isOcrMode}
             >
               <RotateCw size={13} />
             </button>
@@ -605,9 +656,11 @@ export default function DocumentViewer() {
           {pageCount > 1 && (
             <div className="review-segmented">
               <button
+                type="button"
                 className="review-segment"
                 onClick={() => setCurrentPage(Math.max(0, currentPage - 1))}
                 disabled={currentPage === 0}
+                aria-label="Previous page"
               >
                 <ChevronLeft size={14} />
               </button>
@@ -615,9 +668,11 @@ export default function DocumentViewer() {
                 {currentPage + 1} / {pageCount}
               </span>
               <button
+                type="button"
                 className="review-segment"
                 onClick={() => setCurrentPage(Math.min(pageCount - 1, currentPage + 1))}
                 disabled={currentPage === pageCount - 1}
+                aria-label="Next page"
               >
                 <ChevronRight size={14} />
               </button>
@@ -630,7 +685,9 @@ export default function DocumentViewer() {
         ref={containerRef}
         className="review-scroll relative flex-1 overflow-auto bg-[var(--workspace-canvas-bg)]"
       >
-        {mediaUrl && mediaType === 'image' && (
+        {isOcrMode && rawOcrPage && <RawOcrTextPage page={rawOcrPage} />}
+
+        {!isOcrMode && mediaUrl && mediaType === 'image' && (
           <div
             className="flex w-full min-h-full items-start justify-center p-4"
             style={{
@@ -687,7 +744,7 @@ export default function DocumentViewer() {
           </div>
         )}
 
-        {mediaUrl && mediaType === 'pdf' && (
+        {!isOcrMode && mediaUrl && mediaType === 'pdf' && (
           <div
             className="flex w-full min-h-full items-start justify-center p-4"
             style={{
@@ -732,11 +789,11 @@ export default function DocumentViewer() {
         )}
 
 
-        {!mediaUrl && (
+        {!isOcrMode && !mediaUrl && (
           <NoMediaPlaceholder hasDocument={!!document} document={document} currentPage={currentPage} />
         )}
 
-        {showTokenTargetHint && (
+        {!isOcrMode && showTokenTargetHint && (
           <div className="pointer-events-none sticky bottom-3 z-20 flex justify-center px-4">
             <p className="review-chip border-[color:var(--workspace-border)] bg-[var(--workspace-overlay)] text-[var(--workspace-text)] shadow-[var(--workspace-shadow)]">
               Select a field, group component, or cell before linking

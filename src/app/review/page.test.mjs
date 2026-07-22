@@ -53,15 +53,28 @@ const document = {
   ] }] }],
 };
 
-test('projection warnings announce without disabling Submit and group verification keeps progress synchronized', () => {
+test('projection and OCR warnings announce separately without disabling Submit and group verification keeps progress synchronized', () => {
   useReviewPreferencesStore.setState({ confidenceThresholds: { veryLow: 0.5, low: 0.75, high: 0.9 }, colorMode: 'light', density: 'comfortable' });
   useDocumentStore.setState({ document, vendorName: null, activeFieldId: null, activeCell: null, activeGroupComponentId: null });
   useQueueStore.setState({ tasks: [], activeTaskId: null });
-  useUiPathValidationStore.setState({ mode: null, reviewStartedAt: null, readOnly: false, submitting: false, submitError: null });
+  useUiPathValidationStore.setState({
+    mode: 'uipath',
+    reviewStartedAt: null,
+    readOnly: false,
+    submitting: false,
+    submitError: null,
+    ocrWarnings: ['Raw OCR text is unavailable because the Action did not provide an OCR text artifact.'],
+  });
   const view = renderReact(React.createElement(ReviewPage));
 
-  assert.equal(view.getByRole('status').props['aria-label'], '1 non-blocking projection warning');
-  assert.match(textContent(view.getByRole('status')), /1 projection warning — review and submission remain available/);
+  const statuses = view.getAllByRole('status');
+  assert.equal(statuses.length, 2);
+  const ocrStatus = statuses.find((node) => node.props['aria-label'] === '1 non-blocking OCR warning');
+  const projectionStatus = statuses.find((node) => node.props['aria-label'] === '1 non-blocking projection warning');
+  assert.ok(ocrStatus);
+  assert.ok(projectionStatus);
+  assert.match(textContent(ocrStatus), /1 OCR warning — source review and submission remain available/);
+  assert.match(textContent(projectionStatus), /1 projection warning — review and submission remain available/);
   const warningDetails = view.root.findAll(
     (node) => node.type === 'ul' && node.props['aria-label'] === 'Projection warning details'
   );

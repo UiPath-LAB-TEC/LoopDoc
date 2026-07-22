@@ -63,6 +63,16 @@ function loadDocumentStore() {
         createDocumentTokenWarningCollector: () => ({ warnings: [], add() {} }),
       },
       '@/lib/fieldGroups': fieldGroups,
+      '@/lib/indexing/state': {
+        addManualIndexEntry: (indexing) => indexing,
+        confirmIndexEntries: (indexing) => indexing,
+        ensureIndexingState: (indexing) => indexing ?? { entries: [], warnings: [] },
+        indexWarningCount: () => 0,
+        parsePredictedIndexCodes: () => ({ entries: [], warnings: [] }),
+        removeIndexEntry: (indexing) => indexing,
+        sortedFinalIndexCodes: () => [],
+        verifyIndexEntry: (indexing) => indexing,
+      },
     },
   }).useDocumentStore;
 }
@@ -166,6 +176,9 @@ function loadStore({
           return upload();
         },
       },
+      '@/lib/rawOcrText': {
+        sliceRawOcrTextByPage: () => ({ pages: [], warnings: [] }),
+      },
       './useDocumentStore': {
         useDocumentStore: documentStore,
       },
@@ -188,7 +201,7 @@ function loadStore({
 test('UiPath validation store activation retains raw source and passes its profile to normalization', async () => {
   const rawSource = { ResultsDocument: { preserved: 'PascalCase source' } };
   const sdkView = { resultsDocument: { normalized: 'camelCase view' } };
-  const canonicalDocument = { documentId: 'doc-activation', warnings: [] };
+  const canonicalDocument = { documentId: 'doc-activation', pageCount: 1, warnings: [] };
   const normalizationCalls = [];
   const loads = [];
   const artifacts = {
@@ -197,12 +210,15 @@ test('UiPath validation store activation retains raw source and passes its profi
     extractionResultCasing: 'pascal',
     taxonomy: { id: 'taxonomy' },
     documentObjectModel: { pages: [] },
+    text: 'original OCR',
+    ocrArtifactIssues: ['unusable-ocr-dom'],
     extractionArtifact: { zipped: false, jsonFileName: 'input.json' },
   };
   const documentStore = {
     getState: () => ({
       loadCanonicalDocument: (...args) => loads.push(args),
       loadDocumentTokens: () => undefined,
+      commitAllGroupComponentDrafts: () => undefined,
       clearMedia: () => undefined,
       setMedia: () => undefined,
     }),
@@ -220,10 +236,21 @@ test('UiPath validation store activation retains raw source and passes its profi
         normalizeDocumentTokens: () => [],
         createDocumentTokenWarningCollector: () => ({ warnings: [], add() {} }),
       },
+      '@/lib/rawOcrText': {
+        sliceRawOcrTextByPage: (text, dom, pageCount) => {
+          assert.equal(text, 'original OCR');
+          assert.equal(dom, artifacts.documentObjectModel);
+          assert.equal(pageCount, 1);
+          return {
+            pages: [{ status: 'available', page: 0, text: 'original OCR' }],
+            warnings: [{ code: 'test-warning', message: 'OCR boundary warning' }],
+          };
+        },
+      },
       '@/lib/adapters/uipath': { toValidatedExtractionResult: () => ({}) },
       '@/lib/uipath/actionRuntime': {
         detectActionRuntime: () => true,
-        loadActionTask: async () => ({ id: 7, readOnly: false, contentValidationData: { bucketId: 1, folderId: 2 } }),
+        loadActionTask: async () => ({ id: 7, readOnly: false, inputs: {}, contentValidationData: { bucketId: 1, folderId: 2 } }),
         completeActionTask: async () => undefined,
       },
       '@/lib/uipath/contentValidationData': { assertContentValidationData: (value) => value },
@@ -246,6 +273,15 @@ test('UiPath validation store activation retains raw source and passes its profi
   assert.equal(loads[0][1].rawJson, rawSource);
   assert.equal(module.useUiPathValidationStore.getState().sourceExtractionResult, rawSource);
   assert.equal(module.useUiPathValidationStore.getState().extractionResultCasing, 'pascal');
+  assert.deepEqual(plain(module.useUiPathValidationStore.getState().rawOcrPages), [{ status: 'available', page: 0, text: 'original OCR' }]);
+  assert.deepEqual(plain(module.useUiPathValidationStore.getState().ocrWarnings), [
+    'Raw OCR text is unavailable because the OCR DOM artifact could not be used.',
+    'OCR boundary warning',
+  ]);
+
+  module.useUiPathValidationStore.getState().resetUiPath();
+  assert.deepEqual(plain(module.useUiPathValidationStore.getState().rawOcrPages), []);
+  assert.deepEqual(plain(module.useUiPathValidationStore.getState().ocrWarnings), []);
 });
 
 test('UiPath validation store uploads validated output before completing the action', async () => {
@@ -352,7 +388,7 @@ test('C8 lifecycle loads, mutates, and uploads a PascalCase ZIP field-group arti
         '@/lib/adapters/uipath': { toValidatedExtractionResult: outputModule.toValidatedExtractionResult },
         '@/lib/uipath/actionRuntime': {
           detectActionRuntime: () => true,
-          loadActionTask: async () => ({ id: 8, readOnly: false, contentValidationData }),
+          loadActionTask: async () => ({ id: 8, readOnly: false, inputs: {}, contentValidationData }),
           completeActionTask: async () => { order.push('complete'); },
         },
         '@/lib/uipath/contentValidationData': { assertContentValidationData: (value) => value },
@@ -361,6 +397,9 @@ test('C8 lifecycle loads, mutates, and uploads a PascalCase ZIP field-group arti
           getBucketClient: async () => buckets,
           loadValidationArtifacts: async () => artifacts,
           uploadValidatedExtractionResult: async (data, client, result, template) => artifactModule.uploadValidatedExtractionResult(data, client, result, template),
+        },
+        '@/lib/rawOcrText': {
+          sliceRawOcrTextByPage: () => ({ pages: [], warnings: [] }),
         },
         './useDocumentStore': { useDocumentStore: documentStore },
       },
