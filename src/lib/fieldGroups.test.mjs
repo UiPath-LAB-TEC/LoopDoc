@@ -140,8 +140,8 @@ test('maps only the target ancestor branch and retains unrelated references', ()
   assert.equal(mapGroupComponent(document, 'unknown', (leaf) => leaf), document);
 });
 
-test('derives occurrence and parent confirmation from all recursive descendant leaves', () => {
-  const { deriveGroupConfirmation, findGroupOccurrence } = loadFieldGroupsModule();
+test('derives and verifies confirmation only from descendants with a mutable source route', () => {
+  const { deriveGroupConfirmation, findGroupOccurrence, groupReviewTargets, verifyUnchangedOccurrence } = loadFieldGroupsModule();
   const document = documentWithGroups();
   const invoices = document.fieldGroups[0];
 
@@ -152,12 +152,16 @@ test('derives occurrence and parent confirmation from all recursive descendant l
   const confirmed = deriveGroupConfirmation(group('invoices', [
     occurrence('invoice-one', 'invoices', [
       component('invoice-one-number', 'invoiceNumber', 'INV-1', { verified: true, values: [{ value: 'INV-1', displayValue: 'INV-1', confidence: 0.5, verified: true, bboxes: [] }] }),
-      group('address-group', [occurrence('address-occurrence', 'address-group', [component('nested-city', 'city', 'Boston', { verified: true, values: [{ value: 'Boston', displayValue: 'Boston', confidence: 0.5, verified: true, bboxes: [] }] })])]),
+      group('address-group', [occurrence('address-occurrence', 'wrong-address-group', [component('nested-city', 'city', 'Boston')])]),
     ]),
   ]));
   assert.equal(confirmed.verified, true);
   assert.equal(confirmed.occurrences[0].verified, true);
-  assert.equal(confirmed.occurrences[0].children[1].verified, true);
+  assert.equal(confirmed.occurrences[0].children[1].verified, false);
+  assert.ok(!groupReviewTargets({ ...document, fieldGroups: [confirmed] }).some((target) => target.componentId === 'nested-city'));
+  const verified = verifyUnchangedOccurrence(confirmed.occurrences[0], confirmed, []);
+  assert.equal(verified.children[0].verified, true);
+  assert.equal(verified.children[1].occurrences[0].children[0].verified, false);
 });
 
 test('instantiates a recursive schema using one injected generated root and missing unverified leaves', () => {
@@ -205,12 +209,14 @@ test('instantiates a recursive schema using one injected generated root and miss
   assert.deepEqual(plain(added.children[2].occurrences), []);
 });
 
-test('requires delete confirmation only for content, attribution, verification, or mutation', () => {
+test('requires delete confirmation only for content, review state, or mutation', () => {
   const { groupOccurrenceHasContent, groupOccurrenceNeedsDeleteConfirmation } = loadFieldGroupsModule();
   const emptyAdded = occurrence('new-empty', 'invoices', [component('new-empty-leaf', 'number', null, { provenance: null })], { origin: 'added' });
   const valued = occurrence('valued', 'invoices', [component('valued-leaf', 'number', 'INV-3')]);
   const attributed = occurrence('attributed', 'invoices', [component('attributed-leaf', 'number', null, { attribution: [{ page: 0 }], mutation: 'attribution' })]);
   const reviewed = occurrence('reviewed', 'invoices', [component('reviewed-leaf', 'number', null, { verified: true })]);
+  const sourceGeometryOnly = occurrence('geometry-only', 'invoices', [component('geometry-only-leaf', 'number', null, { bboxes: [{ page: 0, x: 0, y: 0, w: 1, h: 1 }] })]);
+  const missing = occurrence('missing', 'invoices', [component('missing-leaf', 'number', null, { mutation: 'missing' })]);
 
   assert.equal(groupOccurrenceHasContent(emptyAdded), false);
   assert.equal(groupOccurrenceNeedsDeleteConfirmation(emptyAdded), false);
@@ -218,6 +224,8 @@ test('requires delete confirmation only for content, attribution, verification, 
   assert.equal(groupOccurrenceNeedsDeleteConfirmation(valued), true);
   assert.equal(groupOccurrenceNeedsDeleteConfirmation(attributed), true);
   assert.equal(groupOccurrenceNeedsDeleteConfirmation(reviewed), true);
+  assert.equal(groupOccurrenceNeedsDeleteConfirmation(sourceGeometryOnly), false);
+  assert.equal(groupOccurrenceNeedsDeleteConfirmation(missing), true);
 });
 
 test('builds nested component routes with the parent return component', () => {
@@ -229,6 +237,54 @@ test('builds nested component routes with the parent return component', () => {
     { groupId: 'address-group', occurrenceId: 'address-occurrence', returnComponentId: 'invoice-one-number' },
   ]);
   assert.equal(findGroupComponentRoute(documentWithGroups(), 'unknown'), null);
+});
+
+test('uses every collection on a nested leaf route independently of confidence visibility', () => {
+  const {
+    deriveGroupConfirmation, findGroupLeafReviewRoute, groupLeafReviewability,
+    groupReviewTargets, reviewableGroupDescendants, verifyUnchangedOccurrence,
+  } = loadFieldGroupsModule();
+  const blockedCollections = [
+    ['outer group Values', (route) => route.frames[0].group.valuesCollection],
+    ['outer occurrence Components', (route) => route.frames[0].occurrence.componentsCollection],
+    ['nested group Values', (route) => route.frames[1].group.valuesCollection],
+    ['nested occurrence Components', (route) => route.frames[1].occurrence.componentsCollection],
+    ['leaf Values', (route) => route.leaf.valuesCollection],
+  ];
+  const makeDocument = () => {
+    const leaf = component('route-leaf', 'leaf', 'value', {
+      confidence: 0.95, valuesCollection: { canMutate: true },
+    });
+    const nested = group('route-nested', [occurrence('route-nested-occurrence', 'route-nested', [leaf], {
+      componentsCollection: { canMutate: true },
+    })], { valuesCollection: { canMutate: true } });
+    const outer = group('route-outer', [occurrence('route-outer-occurrence', 'route-outer', [nested], {
+      componentsCollection: { canMutate: true },
+    })], { valuesCollection: { canMutate: true } });
+    return { ...documentWithGroups(), fieldGroups: [outer] };
+  };
+  const filter = { lowConfidenceOnly: true, thresholds: { veryLow: 0.5, low: 0.75, high: 0.9 } };
+  const document = makeDocument();
+  const route = findGroupLeafReviewRoute(document, 'route-leaf');
+
+  assert.ok(route);
+  assert.equal(groupLeafReviewability(route).reviewable, true);
+  assert.deepEqual(plain(reviewableGroupDescendants(route.frames[0].group, route.frames[0].occurrence).map((leaf) => leaf.id)), ['route-leaf']);
+  assert.ok(!groupReviewTargets(document, filter).some((target) => target.componentId === 'route-leaf'));
+
+  for (const [name, select] of blockedCollections) {
+    const blockedDocument = makeDocument();
+    const blockedRoute = findGroupLeafReviewRoute(blockedDocument, 'route-leaf');
+    select(blockedRoute).canMutate = false;
+    const outer = blockedRoute.frames[0].group;
+
+    const reviewability = groupLeafReviewability(blockedRoute);
+    assert.equal(reviewability.reviewable, false, name);
+    assert.equal(reviewability.reason, 'blocked-source-collection', name);
+    assert.deepEqual(plain(reviewableGroupDescendants(outer, outer.occurrences[0])), [], name);
+    assert.equal(verifyUnchangedOccurrence(outer.occurrences[0], outer, []).children[0].occurrences[0].children[0].verified, false, name);
+    assert.equal(deriveGroupConfirmation(outer).verified, false, name);
+  }
 });
 
 test('maps nested groups and occurrences at arbitrary depth without replacing sibling branches', () => {
@@ -265,7 +321,7 @@ test('verifies unchanged descendants once and derives confirmation through every
   target.children[1].occurrences[0].children[1].occurrences[0].children[0].mutation = 'value';
   target.children[1].occurrences[0].children[1].occurrences[0].children[0].verified = false;
 
-  const verified = verifyUnchangedOccurrence(target);
+  const verified = verifyUnchangedOccurrence(target, document.fieldGroups[0], []);
   const deepLeaf = verified.children[1].occurrences[0].children[1].occurrences[0].children[0];
   assert.equal(verified.children[0].verified, true);
   assert.equal(verified.children[1].occurrences[0].children[0].verified, true);
@@ -276,7 +332,7 @@ test('verifies unchanged descendants once and derives confirmation through every
 });
 
 test('routes direct nested targets using parent-occurrence return components at every depth', () => {
-  const { findGroupComponentRoute } = loadFieldGroupsModule();
+  const { findGroupComponentRoute, findGroupOccurrenceReviewRoute } = loadFieldGroupsModule();
   const document = deeplyNestedDocument();
 
   assert.deepEqual(plain(findGroupComponentRoute(document, 'level-two-before')), [
@@ -288,6 +344,22 @@ test('routes direct nested targets using parent-occurrence return components at 
     { groupId: 'level-two', occurrenceId: 'level-two-occurrence', returnComponentId: 'root-before' },
     { groupId: 'level-three', occurrenceId: 'level-three-occurrence', returnComponentId: 'level-two-before' },
   ]);
+  const occurrenceRoute = findGroupOccurrenceReviewRoute(document, 'level-three-occurrence');
+  assert.deepEqual(plain({
+    groupId: occurrenceRoute.group.id,
+    occurrenceId: occurrenceRoute.occurrence.id,
+    ancestorFrames: occurrenceRoute.ancestorFrames.map(({ group, occurrence }) => ({ groupId: group.id, occurrenceId: occurrence.id })),
+  }), {
+    groupId: 'level-three',
+    occurrenceId: 'level-three-occurrence',
+    ancestorFrames: [
+      { groupId: 'root-group', occurrenceId: 'root-occurrence' },
+      { groupId: 'level-two', occurrenceId: 'level-two-occurrence' },
+    ],
+  });
+  assert.equal(findGroupOccurrenceReviewRoute(document, 'unknown'), null);
+  document.fieldGroups[0].occurrences[0].groupId = 'wrong-root-group';
+  assert.equal(findGroupOccurrenceReviewRoute(document, 'level-three-occurrence'), null);
 });
 
 test('retains taxonomy-placeholder nested groups as reviewable nested targets', () => {

@@ -6,9 +6,17 @@ import { loadTsModule } from '../../../../scripts/load-ts-module.mjs';
 
 let sdkNormalizeModule;
 let extractionOutputModule;
+let fieldGroupsModule;
+
+function loadFieldGroupsModule() {
+  fieldGroupsModule ??= loadTsModule(new URL('../../fieldGroups.ts', import.meta.url));
+  return fieldGroupsModule;
+}
 
 function loadSdkNormalizeModule() {
-  sdkNormalizeModule ??= loadTsModule(new URL('./sdkNormalize.ts', import.meta.url));
+  sdkNormalizeModule ??= loadTsModule(new URL('./sdkNormalize.ts', import.meta.url), {
+    require: { '@/lib/fieldGroups': loadFieldGroupsModule() },
+  });
   return sdkNormalizeModule;
 }
 
@@ -22,6 +30,7 @@ function loadExtractionOutputModule() {
             ResultsDataSource: { Manual: 'Manual', ManuallyChanged: 'ManuallyChanged' },
           },
         },
+        '@/lib/fieldGroups': loadFieldGroupsModule(),
       },
     }
   );
@@ -421,9 +430,18 @@ for (const casing of ['pascal', 'camel']) test(`C3 patches ${casing} scalar valu
   assert.equal(known(fields[1], casing, 'operatorConfirmed', 'OperatorConfirmed'), true);
   assert.equal(known(values(1)[0], casing, 'operatorConfirmed', 'OperatorConfirmed'), true);
   assert.equal(known(fields[2], casing, 'isMissing', 'IsMissing'), true);
-  assert.deepEqual(values(2), known(known(raw, casing, 'resultsDocument', 'ResultsDocument'), casing, 'fields', 'Fields')[2][casing === 'pascal' ? 'Values' : 'values'].slice(1));
+  const missingSourceValues = known(known(raw, casing, 'resultsDocument', 'ResultsDocument'), casing, 'fields', 'Fields')[2][casing === 'pascal' ? 'Values' : 'values'];
+  assert.equal(values(2).length, missingSourceValues.length);
+  assert.equal(known(values(2)[0], casing, 'value', 'Value'), null);
+  assert.equal(known(values(2)[0], casing, 'reference', 'Reference'), undefined);
+  assert.equal(known(values(2)[0], casing, 'derivedFields', 'DerivedFields'), undefined);
+  assert.equal(known(values(2)[0], casing, 'operatorConfirmed', 'OperatorConfirmed'), false);
+  assert.deepEqual(values(2).slice(1), missingSourceValues.slice(1));
   assert.equal(known(fields[4], casing, 'isMissing', 'IsMissing'), true);
-  assert.deepEqual(values(4), []);
+  assert.equal(values(4).length, 1);
+  assert.equal(known(values(4)[0], casing, 'value', 'Value'), null);
+  assert.equal(known(values(4)[0], casing, 'reference', 'Reference'), undefined);
+  assert.equal(known(values(4)[0], casing, 'derivedFields', 'DerivedFields'), undefined);
   assert.deepEqual(known(values(3)[0], casing, 'reference', 'Reference'), known(known(raw, casing, 'resultsDocument', 'ResultsDocument'), casing, 'fields', 'Fields')[3][casing === 'pascal' ? 'Values' : 'values'][0][casing === 'pascal' ? 'Reference' : 'reference']);
   assert.deepEqual(known(values(3)[0], casing, 'derivedFields', 'DerivedFields'), known(known(raw, casing, 'resultsDocument', 'ResultsDocument'), casing, 'fields', 'Fields')[3][casing === 'pascal' ? 'Values' : 'values'][0][casing === 'pascal' ? 'DerivedFields' : 'derivedFields']);
 });
@@ -605,23 +623,37 @@ test('leaves untouched null and malformed group Values and occurrence Components
   assert.deepEqual(output(raw, normalize(raw), { casing: 'pascal' }), raw);
 });
 
-test('malformed ancestor Components and leaf Values remain immutable in validation output', () => {
+test('raw malformed ancestor and leaf collections block only their routes while a valid sibling patches confirmation', () => {
   const raw = {
     DocumentId: 'immutable-malformed-ancestors',
     ResultsDocument: { Fields: [
       groupField('bad-components', [{ Components: { retain: 'ancestor' } }]),
-      groupField('bad-values', [{ Components: [{ FieldId: 'leaf', FieldType: 'Text', Values: { retain: 'leaf' } }] }]),
+      { ...groupField('bad-values', [{ OperatorConfirmed: false, Components: [
+        { FieldId: 'leaf', FieldType: 'Text', OperatorConfirmed: false, Values: { retain: 'leaf' } },
+        { FieldId: 'valid', FieldType: 'Text', OperatorConfirmed: false, Values: [{ Value: 'old' }] },
+      ] }]), OperatorConfirmed: false },
     ] },
   };
   const document = normalize(raw);
-  const leaf = document.fieldGroups[1].occurrences[0].children[0];
-  leaf.value = leaf.displayValue = 'attempted mutation';
-  leaf.mutation = 'value';
-  leaf.verified = true;
+  const occurrence = document.fieldGroups[1].occurrences[0];
+  const leaf = occurrence.children.find((child) => child.fieldId === 'leaf');
+  const valid = occurrence.children.find((child) => child.fieldId === 'valid');
+  leaf.valuesCollection.canMutate = true;
+  leaf.value = leaf.displayValue = 'attempted mutation'; leaf.mutation = 'value'; leaf.verified = true;
+  valid.value = valid.displayValue = 'changed'; valid.mutation = 'value'; valid.verified = true;
 
   assert.equal(document.fieldGroups[0].occurrences[0].componentsCollection.canMutate, false);
-  assert.equal(leaf.valuesCollection.canMutate, false);
-  assert.deepEqual(output(raw, document, { casing: 'pascal' }), raw);
+  assert.equal(leaf.valuesCollection.canMutate, true, 'the raw resolver must still reject the malformed source Values');
+  assert.equal(document.fieldGroups[1].occurrences[0].verified, false);
+  assert.equal(document.fieldGroups[1].verified, false);
+  const result = output(raw, document, { casing: 'pascal' });
+
+  assert.deepEqual(result.ResultsDocument.Fields[0], raw.ResultsDocument.Fields[0]);
+  const components = result.ResultsDocument.Fields[1].Values[0].Components;
+  assert.deepEqual(components[0], raw.ResultsDocument.Fields[1].Values[0].Components[0]);
+  assert.equal(components[1].Values[0].Value, 'changed');
+  assert.equal(result.ResultsDocument.Fields[1].Values[0].OperatorConfirmed, true);
+  assert.equal(result.ResultsDocument.Fields[1].OperatorConfirmed, true);
 });
 
 test('remediation output preserves absent confirmation until an explicit group review or structural edit requires false', () => {
@@ -630,7 +662,7 @@ test('remediation output preserves absent confirmation until an explicit group r
     ResultsDocument: {
       Fields: [
         { FieldId: 'structural', Values: [{ Components: [{ FieldId: 'leaf', Values: [null, { Value: 'old' }] }] }] },
-        { FieldId: 'taxonomy-group', Values: [{ Components: [{ FieldId: 'tax-leaf', Values: [{ Value: 'source' }] }] }], OperatorConfirmed: true },
+        { FieldId: 'taxonomy-group', Values: [{ OperatorConfirmed: false, Components: [{ FieldId: 'tax-leaf', OperatorConfirmed: false, Values: [{ Value: 'source', OperatorConfirmed: true }] }] }], OperatorConfirmed: true },
       ],
     },
   };
@@ -641,6 +673,9 @@ test('remediation output preserves absent confirmation until an explicit group r
   }));
 
   assert.deepEqual(output(raw, document, { casing: 'pascal' }), raw, 'no edit must not repair inconsistent parent confirmation');
+  const untouched = output(raw, document, { casing: 'pascal' });
+  assert.equal(untouched.ResultsDocument.Fields[1].OperatorConfirmed, true);
+  assert.equal(untouched.ResultsDocument.Fields[1].Values[0].OperatorConfirmed, false);
   const structural = document.fieldGroups.find((group) => group.fieldId === 'structural');
   const structuralOccurrence = structural.occurrences[0];
   structural.reviewed = true;
@@ -725,10 +760,53 @@ test('remediation output preserves absent legacy collections and scalar/table re
   normalized.fields[0].value = normalized.fields[0].displayValue = 'restored';
   normalized.fields[0].sourceState = { mutation: 'value' };
   normalized.tables[0].rows.push({ confidence: -1, cells: [{ columnId: 'amount', value: null, displayValue: null, confidence: -1, verified: false, isMissing: true, bboxes: [], sourceState: { mutation: 'missing' } }] });
+
   const result = output(scalarTable, normalized, { casing: 'camel' });
   assert.deepEqual(result.resultsDocument.fields[0].values[0].reference, scalarTable.resultsDocument.fields[0].values[0].reference);
   assert.equal(result.resultsDocument.fields[0].values[0].derivedFields, undefined);
   assert.deepEqual(result.resultsDocument.tables[0].values[0].cells.at(-1).values, []);
+});
+
+test('remediation output materializes missing scalar and classic-cell collections while retaining source metadata', () => {
+  const raw = { DocumentId: 'absent-collections', ResultsDocument: {} };
+  const document = { documentId: 'absent-collections', documentType: '', documentTypeName: '', pageCount: 0, fields: [], tables: [], fieldGroups: [], warnings: [] };
+  assert.deepEqual(output(raw, document, { casing: 'pascal' }), raw);
+
+  const scalarTable = {
+    documentId: 'missing-legacy-collections',
+    resultsDocument: {
+      fields: [
+        { fieldId: 'absent_scalar', fieldType: 'Text' },
+        { fieldId: 'null_scalar', fieldType: 'Text', values: null },
+      ],
+      tables: [{ fieldId: 'lines', values: [{
+        columnInfo: [{ fieldId: 'amount', fieldType: 'Number' }],
+        cells: [
+          { rowIndex: 0, columnIndex: 0, isHeader: true, values: [{ value: 'Amount' }] },
+          { rowIndex: 1, columnIndex: 0 },
+          { rowIndex: 2, columnIndex: 0, values: null },
+        ],
+      }] }],
+    },
+  };
+  const normalized = plain(loadSdkNormalizeModule().normalizeSdkExtractionResult(scalarTable));
+  for (const field of normalized.fields) {
+    field.value = field.displayValue = null;
+    field.isMissing = true;
+    field.sourceState = { mutation: 'missing' };
+  }
+  const [absentRow, nullRow] = normalized.tables[0].rows;
+  for (const row of [absentRow, nullRow]) {
+    row.cells[0].value = row.cells[0].displayValue = null;
+    row.cells[0].isMissing = true;
+    row.cells[0].sourceState = { mutation: 'missing' };
+  }
+
+  const result = output(scalarTable, normalized, { casing: 'camel' });
+  const cells = result.resultsDocument.tables[0].values[0].cells;
+  assert.deepEqual(cells.find((cell) => cell.rowIndex === 0), scalarTable.resultsDocument.tables[0].values[0].cells[0]);
+  assert.deepEqual(cells.filter((cell) => cell.rowIndex > 0).map((cell) => cell.values), [[], []]);
+  assert.deepEqual(result.resultsDocument.fields.map((field) => field.values), [[], []]);
 });
 
 test('materializes invalid group collections only for an explicit structural addition', () => {
@@ -931,9 +1009,20 @@ for (const casing of ['pascal', 'camel']) test(`P4 writes ${casing} missing stat
   const sourceMultiValued = sourceCells.find((cell) => known(cell, casing, 'rowIndex', 'RowIndex') === 1 && known(cell, casing, 'columnIndex', 'ColumnIndex') === 1);
 
   assert.equal(known(patched, casing, 'isMissing', 'IsMissing'), true);
-  assert.deepEqual(known(patched, casing, 'values', 'Values'), known(sourceMultiValued, casing, 'values', 'Values').slice(1));
+  const patchedValues = known(patched, casing, 'values', 'Values');
+  const sourceValues = known(sourceMultiValued, casing, 'values', 'Values');
+  assert.equal(patchedValues.length, sourceValues.length);
+  assert.equal(known(patchedValues[0], casing, 'value', 'Value'), null);
+  assert.equal(known(patchedValues[0], casing, 'reference', 'Reference'), undefined);
+  assert.equal(known(patchedValues[0], casing, 'derivedFields', 'DerivedFields'), undefined);
+  assert.equal(known(patchedValues[0], casing, 'operatorConfirmed', 'OperatorConfirmed'), false);
+  assert.deepEqual(patchedValues.slice(1), sourceValues.slice(1));
   assert.equal(known(singleValued, casing, 'isMissing', 'IsMissing'), true);
-  assert.deepEqual(known(singleValued, casing, 'values', 'Values'), []);
+  const singleValues = known(singleValued, casing, 'values', 'Values');
+  assert.equal(singleValues.length, 1);
+  assert.equal(known(singleValues[0], casing, 'value', 'Value'), null);
+  assert.equal(known(singleValues[0], casing, 'reference', 'Reference'), undefined);
+  assert.equal(known(singleValues[0], casing, 'derivedFields', 'DerivedFields'), undefined);
 });
 
 for (const casing of ['pascal', 'camel']) test(`P4 retains ${casing} metadata through classic-table row deletion and addition`, () => {

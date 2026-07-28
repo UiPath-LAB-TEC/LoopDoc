@@ -26,13 +26,15 @@ import {
   findGroupComponent,
   findGroupComponentRoute,
   findGroupOccurrence,
+  findGroupOccurrenceReviewRoute,
   groupDescendantComponents,
   allGroupReviewTargets,
   canMutateGroupComponent,
   eligibleGroupReviewTargets,
   instantiateGroupOccurrence,
-  isGroupComponentVisible,
+  isGroupComponentReviewTarget,
   mapGroupBranch,
+  reviewableGroupDescendants,
   verifyUnchangedOccurrence,
 } from '@/lib/fieldGroups';
 import { useReviewPreferencesStore } from './useReviewPreferencesStore';
@@ -959,18 +961,25 @@ function occurrenceOpening(
   lowConfidenceOnly: boolean,
   confidenceThreshold: number,
 ) {
+  const group = findFieldGroup(document, groupId);
+  if (!group) return null;
   const filter = { lowConfidenceOnly, thresholds: groupThresholds(confidenceThreshold) };
   const immediate = occurrence.children.find((child): child is CanonicalGroupComponent =>
-    child.kind === 'component' && isGroupComponentVisible(child, filter)
+    child.kind === 'component' &&
+      canMutateGroupComponent(document, child.id) &&
+      isGroupComponentReviewTarget(child, filter)
   );
   if (immediate) return {
     componentId: immediate.id,
     route: findGroupComponentRoute(document, immediate.id) ?? [{ groupId, occurrenceId: occurrence.id, returnComponentId: null }],
   };
-  const descendant = eligibleGroupReviewTargets(document, allGroupReviewTargets(document), filter).find((target) =>
-    target.route.some((frame) => frame.groupId === groupId && frame.occurrenceId === occurrence.id)
+  const descendant = reviewableGroupDescendants(group, occurrence).find((component) =>
+    canMutateGroupComponent(document, component.id) && isGroupComponentReviewTarget(component, filter)
   );
-  return descendant ? { componentId: descendant.componentId, route: descendant.route } : null;
+  return descendant ? {
+    componentId: descendant.id,
+    route: findGroupComponentRoute(document, descendant.id) ?? [{ groupId, occurrenceId: occurrence.id, returnComponentId: null }],
+  } : null;
 }
 
 /** Retains explicit nested-group return targets when an inferred route is refreshed. */
@@ -986,19 +995,22 @@ function mergeGroupContextRoute(
   });
 }
 
-/** Confirms every group leaf recursively for the final submit path. */
-function confirmGroupDescendants(group: CanonicalFieldGroup): CanonicalFieldGroup {
+/** Confirms every route-mutable group leaf recursively for the final submit path. */
+function confirmGroupDescendants(
+  document: CanonicalDocument,
+  group: CanonicalFieldGroup
+): CanonicalFieldGroup {
   return deriveGroupConfirmation({
     ...group,
     occurrences: group.occurrences.map((occurrence) => ({
       ...occurrence,
       children: occurrence.children.map((child) => child.kind === 'component'
-        ? child.valuesCollection?.canMutate === false ? child : {
+        ? !canMutateGroupComponent(document, child.id) ? child : {
             ...child,
             verified: true,
             values: child.values.map((value, index) => index === 0 ? { ...value, verified: true } : value),
           }
-        : confirmGroupDescendants(child)),
+        : confirmGroupDescendants(document, child)),
     })),
   });
 }
@@ -1239,7 +1251,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
   setActiveGroupComponent(componentId) {
     commitGroupComponentDrafts();
     const document = get().document;
-    if (componentId && (!document || !findGroupComponent(document, componentId))) return;
+    if (componentId && (!document || !canMutateGroupComponent(document, componentId))) return;
     set((state) => ({
       activeGroupComponentId: componentId,
       activeFieldId: null, activeCell: null, activeRuleId: null, activeBusinessRuleValidation: null,
@@ -1339,7 +1351,9 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
               cells: row.cells.map(confirmTableCellCurrentValue),
             })),
           })),
-          fieldGroups: (state.document.fieldGroups ?? []).map(confirmGroupDescendants),
+          fieldGroups: (state.document.fieldGroups ?? []).map((group) =>
+            confirmGroupDescendants(state.document!, group)
+          ),
         },
       };
     });
@@ -1509,13 +1523,16 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
     commitGroupComponentDrafts();
     set((state) => {
       if (!state.document) return state;
-      const occurrence = findGroupOccurrence(state.document, occurrenceId);
-      if (!occurrence || occurrence.componentsCollection?.canMutate === false || !groupDescendantComponents(occurrence).some(
-        (component) => canMutateGroupComponent(state.document!, component.id)
-      )) return state;
+      const route = findGroupOccurrenceReviewRoute(state.document, occurrenceId);
+      if (!route || reviewableGroupDescendants(route.group, route.occurrence, {
+        ancestorFrames: route.ancestorFrames,
+      }).length === 0) return state;
       return {
         document: mapGroupBranch(state.document, { occurrenceId }, (node) =>
-          node.kind === 'occurrence' ? { ...verifyUnchangedOccurrence(node), reviewed: true } : node
+          node.kind === 'occurrence' ? {
+            ...verifyUnchangedOccurrence(node, route.group, route.ancestorFrames),
+            reviewed: true,
+          } : node
         ),
       };
     });

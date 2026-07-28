@@ -225,6 +225,8 @@ export interface CanonicalFieldGroup {
   schemaSlotId?: string;
   name: string;
   type: 'fieldGroup';
+  /** Whether repeatability was explicitly governed by taxonomy or inferred from source values. */
+  repeatabilitySource?: 'taxonomy' | 'source';
   repeatable: boolean;
   occurrences: CanonicalGroupOccurrence[];
   deletedOccurrenceIds: string[];

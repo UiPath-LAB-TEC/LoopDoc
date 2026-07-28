@@ -6,6 +6,7 @@ import {
   findGroupOccurrence,
   groupDescendantComponents,
   groupOccurrenceNeedsDeleteConfirmation,
+  canMutateGroupComponent,
   isFieldGroupVisible,
   isGroupComponentVisible,
   visibleGroupOccurrences,
@@ -41,6 +42,7 @@ function componentsBySchemaSlot(
 export default function FieldGroupEditor() {
   const [overviewGroupId, setOverviewGroupId] = useState<string | null>(null);
   const groupContext = useDocumentStore((state) => state.groupContext);
+  const document = useDocumentStore((state) => state.document);
   const groupBreadcrumb = useDocumentStore((state) => {
     if (!state.document || state.groupContext.length < 2) return null;
     return state.groupContext.map((contextFrame) => {
@@ -71,8 +73,8 @@ export default function FieldGroupEditor() {
 
   const descendantComponents = groupDescendantComponents(occurrence);
   const descendantComponentIds = new Set(descendantComponents.map((component) => component.id));
-  const hasReviewableDescendant = descendantComponents.some(
-    (component) => component.valuesCollection?.canMutate !== false
+  const hasReviewableDescendant = document !== null && descendantComponents.some((component) =>
+    canMutateGroupComponent(document, component.id)
   );
   const verifyDisabled = readOnly || occurrence.componentsCollection?.canMutate === false || !hasReviewableDescendant;
   const verifyDisabledReason = readOnly

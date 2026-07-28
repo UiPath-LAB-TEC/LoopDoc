@@ -4,6 +4,7 @@ import type {
   CanonicalGroupComponent,
   CanonicalGroupOccurrence,
   CanonicalGroupSchemaNode,
+  CanonicalSourceCollection,
   GroupComponentReviewTarget,
   GroupContextFrame,
 } from '@/types/canonical';
@@ -30,6 +31,73 @@ export type GroupBranchTarget =
   | { occurrenceId: string }
   | { componentId: string };
 
+/** A source collection participating in group-leaf reviewability. */
+export type GroupLeafReviewCollection = Pick<CanonicalSourceCollection, 'canMutate'> | undefined;
+
+/** One coherent group and occurrence pair on the path to a group leaf. */
+export interface GroupLeafReviewFrame {
+  group: CanonicalFieldGroup;
+  occurrence: CanonicalGroupOccurrence;
+}
+
+/** The complete source route required to review one group component. */
+export interface GroupLeafReviewRoute {
+  frames: GroupLeafReviewFrame[];
+  leaf: CanonicalGroupComponent;
+}
+
+/** The owning group, occurrence, and ancestor frames for one occurrence's complete source route. */
+export interface GroupOccurrenceReviewRoute {
+  group: CanonicalFieldGroup;
+  occurrence: CanonicalGroupOccurrence;
+  ancestorFrames: GroupLeafReviewFrame[];
+}
+
+/** A route node for which an output caller may supply an additional raw collection. */
+export type GroupLeafReviewRouteNode = CanonicalFieldGroup | CanonicalGroupOccurrence | CanonicalGroupComponent;
+
+/** Resolves raw-source collections which must agree with the canonical route. */
+export type GroupLeafReviewCollectionResolver = (node: GroupLeafReviewRouteNode) => readonly GroupLeafReviewCollection[];
+
+/** Optional output-side source collection validation for a group-leaf route. */
+export interface GroupLeafReviewOptions {
+  additionalCollections?: GroupLeafReviewCollectionResolver;
+}
+
+/** The complete route-reviewability decision for a group leaf. */
+export type GroupLeafReviewability =
+  | { reviewable: true }
+  | { reviewable: false; reason: 'incoherent-route' | 'blocked-source-collection' };
+
+/** Determines whether every required canonical and optional raw collection permits a coherent leaf route. */
+export function groupLeafReviewability(
+  route: GroupLeafReviewRoute,
+  options: GroupLeafReviewOptions = {},
+): GroupLeafReviewability {
+  if (!route.frames.length) return { reviewable: false, reason: 'incoherent-route' };
+  const collections: GroupLeafReviewCollection[] = [];
+  const addCollections = (node: GroupLeafReviewRouteNode, collection: GroupLeafReviewCollection): void => {
+    collections.push(collection, ...(options.additionalCollections?.(node) ?? []));
+  };
+  for (let index = 0; index < route.frames.length; index += 1) {
+    const frame = route.frames[index];
+    if (frame.occurrence.groupId !== frame.group.id) return { reviewable: false, reason: 'incoherent-route' };
+    if (index > 0 && !route.frames[index - 1].occurrence.children.some((child) =>
+      child.kind === 'group' && child.id === frame.group.id
+    )) return { reviewable: false, reason: 'incoherent-route' };
+    addCollections(frame.group, frame.group.valuesCollection);
+    addCollections(frame.occurrence, frame.occurrence.componentsCollection);
+  }
+  const finalOccurrence = route.frames[route.frames.length - 1].occurrence;
+  if (!finalOccurrence.children.some((child) => child.kind === 'component' && child.id === route.leaf.id)) {
+    return { reviewable: false, reason: 'incoherent-route' };
+  }
+  addCollections(route.leaf, route.leaf.valuesCollection);
+  return collections.some((collection) => collection?.canMutate === false)
+    ? { reviewable: false, reason: 'blocked-source-collection' }
+    : { reviewable: true };
+}
+
 /** Produces the generated root used by a reviewer-added occurrence. */
 export function createGroupOccurrenceId(): string {
   return globalThis.crypto.randomUUID();
@@ -53,6 +121,34 @@ export function findGroupOccurrence(document: CanonicalDocument, occurrenceId: s
   for (const group of document.fieldGroups ?? []) {
     const found = findOccurrenceInGroup(group, occurrenceId);
     if (found) return found;
+  }
+  return null;
+}
+
+/** Finds an occurrence's owning group and every coherent ancestor review frame. */
+export function findGroupOccurrenceReviewRoute(
+  document: CanonicalDocument,
+  occurrenceId: string,
+): GroupOccurrenceReviewRoute | null {
+  const visit = (
+    group: CanonicalFieldGroup,
+    ancestorFrames: GroupLeafReviewFrame[],
+  ): GroupOccurrenceReviewRoute | null => {
+    for (const occurrence of group.occurrences) {
+      if (occurrence.groupId !== group.id) continue;
+      if (occurrence.id === occurrenceId) return { group, occurrence, ancestorFrames };
+      const frames = [...ancestorFrames, { group, occurrence }];
+      for (const child of occurrence.children) {
+        if (child.kind !== 'group') continue;
+        const route = visit(child, frames);
+        if (route) return route;
+      }
+    }
+    return null;
+  };
+  for (const group of document.fieldGroups ?? []) {
+    const route = visit(group, []);
+    if (route) return route;
   }
   return null;
 }
@@ -115,6 +211,29 @@ function findComponentInGroup(group: CanonicalFieldGroup, componentId: string): 
   return null;
 }
 
+/** Finds the sole complete canonical source route for a group component. */
+export function findGroupLeafReviewRoute(document: CanonicalDocument, componentId: string): GroupLeafReviewRoute | null {
+  const visit = (group: CanonicalFieldGroup, frames: GroupLeafReviewFrame[]): GroupLeafReviewRoute | null => {
+    for (const occurrence of group.occurrences) {
+      if (occurrence.groupId !== group.id) continue;
+      const next = [...frames, { group, occurrence }];
+      for (const child of occurrence.children) {
+        if (child.kind === 'component' && child.id === componentId) return { frames: next, leaf: child };
+        if (child.kind === 'group') {
+          const route = visit(child, next);
+          if (route) return route;
+        }
+      }
+    }
+    return null;
+  };
+  for (const group of document.fieldGroups ?? []) {
+    const route = visit(group, []);
+    if (route) return route;
+  }
+  return null;
+}
+
 /** Returns the occurrence-editor route for a nested component. */
 export function findGroupComponentRoute(document: CanonicalDocument, componentId: string): GroupContextFrame[] | null {
   const makeFrame = (groupId: string, occurrenceId: string, returnComponentId: string | null): GroupContextFrame =>
@@ -156,21 +275,9 @@ export function findGroupComponentRoute(document: CanonicalDocument, componentId
  * collections on the component itself or on every containing route frame.
  */
 export function groupComponentMutationBlockReason(document: CanonicalDocument, componentId: string): string | null {
-  const component = findGroupComponent(document, componentId);
-  if (!component) return 'Group component is unavailable';
-  if (component.valuesCollection?.canMutate === false) return 'Source collection cannot be changed';
-
-  const route = findGroupComponentRoute(document, componentId);
-  if (!route) return 'Group component route is unavailable';
-  for (const frame of route) {
-    const group = findFieldGroup(document, frame.groupId);
-    const occurrence = findGroupOccurrence(document, frame.occurrenceId);
-    if (!group || !occurrence || occurrence.groupId !== group.id) return 'Group component route is unavailable';
-    if (group.valuesCollection?.canMutate === false || occurrence.componentsCollection?.canMutate === false) {
-      return 'An ancestor source collection cannot be changed';
-    }
-  }
-  return null;
+  const route = findGroupLeafReviewRoute(document, componentId);
+  if (!route) return findGroupComponent(document, componentId) ? 'Group component route is unavailable' : 'Group component is unavailable';
+  return groupLeafReviewability(route).reviewable ? null : 'Source collection cannot be changed';
 }
 
 /** Determines whether a group component and every containing source collection can mutate. */
@@ -337,54 +444,81 @@ export function allGroupComponents(document: Pick<CanonicalDocument, 'fieldGroup
   );
 }
 
-/** Recomputes confirmation from descendants; empty occurrences and groups stay unconfirmed. */
-export function deriveGroupConfirmation(group: CanonicalFieldGroup): CanonicalFieldGroup {
-  const occurrences = group.occurrences.map((occurrence) => {
-    const children = occurrence.children.map((child) => child.kind === 'group' ? deriveGroupConfirmation(child) : child);
-    const leaves = children
-      .flatMap((child) => child.kind === 'component' ? [child] : child.occurrences.flatMap(groupDescendantComponents))
-      .filter((leaf) => leaf.valuesCollection?.canMutate !== false);
-    const verified = leaves.length > 0 && leaves.every((leaf) => leaf.verified);
-    return children.every((child, index) => child === occurrence.children[index]) && verified === occurrence.verified
-      ? occurrence
-      : { ...occurrence, children, verified };
-  });
-  const reviewableOccurrences = occurrences.filter((occurrence) =>
-    groupDescendantComponents(occurrence).some((leaf) => leaf.valuesCollection?.canMutate !== false)
-  );
-  const verified = reviewableOccurrences.length > 0 && reviewableOccurrences.every((occurrence) => occurrence.verified);
-  return occurrences.every((occurrence, index) => occurrence === group.occurrences[index]) && verified === group.verified
-    ? group
-    : { ...group, occurrences, verified };
+/** Returns full-route-reviewable descendant leaves in source/schema depth-first order. */
+export function reviewableGroupDescendants(
+  group: CanonicalFieldGroup,
+  occurrence: CanonicalGroupOccurrence,
+  options: GroupLeafReviewOptions & { ancestorFrames?: GroupLeafReviewFrame[] } = {},
+): CanonicalGroupComponent[] {
+  const frames = [...(options.ancestorFrames ?? []), { group, occurrence }];
+  if (occurrence.groupId !== group.id) return [];
+  return occurrence.children.flatMap((child) => child.kind === 'component'
+    ? groupLeafReviewability({ frames, leaf: child }, options).reviewable ? [child] : []
+    : child.occurrences.flatMap((nested) => reviewableGroupDescendants(child, nested, {
+      ...options,
+      ancestorFrames: frames,
+    })));
 }
 
-/** Verifies unchanged descendant leaves and derives confirmation in one post-order traversal. */
-export function verifyUnchangedOccurrence(occurrence: CanonicalGroupOccurrence): CanonicalGroupOccurrence {
-  const visitOccurrence = (current: CanonicalGroupOccurrence): CanonicalGroupOccurrence => {
+/** Recomputes confirmation from route-reviewable descendants; empty occurrences and groups stay unconfirmed. */
+export function deriveGroupConfirmation(
+  group: CanonicalFieldGroup,
+  ancestorFrames: GroupLeafReviewFrame[] = [],
+): CanonicalFieldGroup {
+  const derive = (current: CanonicalFieldGroup, ancestorFrames: GroupLeafReviewFrame[]): CanonicalFieldGroup => {
+    const occurrences = current.occurrences.map((occurrence) => {
+      const frames = [...ancestorFrames, { group: current, occurrence }];
+      const children = occurrence.children.map((child) => child.kind === 'group'
+        ? derive(child, frames)
+        : child);
+      const next = children.every((child, index) => child === occurrence.children[index])
+        ? occurrence
+        : { ...occurrence, children };
+      const leaves = reviewableGroupDescendants(current, next, { ancestorFrames });
+      const verified = leaves.length > 0 && leaves.every((leaf) => leaf.verified);
+      return verified === next.verified ? next : { ...next, verified };
+    });
+    const next = occurrences.every((occurrence, index) => occurrence === current.occurrences[index])
+      ? current
+      : { ...current, occurrences };
+    const reviewableOccurrences = next.occurrences.filter((occurrence) =>
+      reviewableGroupDescendants(next, occurrence, { ancestorFrames }).length > 0
+    );
+    const verified = reviewableOccurrences.length > 0 && reviewableOccurrences.every((occurrence) => occurrence.verified);
+    return verified === next.verified ? next : { ...next, verified };
+  };
+  return derive(group, ancestorFrames);
+}
+
+/**
+ * Verifies unchanged descendant leaves and derives confirmation in one post-order traversal.
+ * Supply the owning group and every containing frame for the complete route check.
+ */
+export function verifyUnchangedOccurrence(
+  occurrence: CanonicalGroupOccurrence,
+  group: CanonicalFieldGroup,
+  ancestorFrames: GroupLeafReviewFrame[],
+): CanonicalGroupOccurrence {
+  if (occurrence.groupId !== group.id) return occurrence;
+  const visitOccurrence = (current: CanonicalGroupOccurrence, currentGroup: CanonicalFieldGroup, ancestorFrames: GroupLeafReviewFrame[]): CanonicalGroupOccurrence => {
+    const frames = [...ancestorFrames, { group: currentGroup, occurrence: current }];
     const children = current.children.map((child) => {
-      if (child.kind === 'component') return child.valuesCollection?.canMutate !== false && child.mutation === 'unchanged' ? {
+      if (child.kind === 'component') return groupLeafReviewability({ frames, leaf: child }).reviewable && child.mutation === 'unchanged' ? {
         ...child, verified: true,
         values: child.values.map((value, index) => index === 0 ? { ...value, verified: true } : value),
       } : child;
-      return visitGroup(child);
+      return visitGroup(child, frames);
     });
-    const leaves = children
-      .flatMap((child) => child.kind === 'component' ? [child] : child.occurrences.flatMap(groupDescendantComponents))
-      .filter((leaf) => leaf.valuesCollection?.canMutate !== false);
-    return { ...current, children, verified: leaves.length > 0 && leaves.every((leaf) => leaf.verified) };
+    return children.every((child, index) => child === current.children[index]) ? current : { ...current, children };
   };
-  const visitGroup = (group: CanonicalFieldGroup): CanonicalFieldGroup => {
-    const occurrences = group.occurrences.map(visitOccurrence);
-    const reviewableOccurrences = occurrences.filter((occurrence) =>
-      groupDescendantComponents(occurrence).some((leaf) => leaf.valuesCollection?.canMutate !== false)
-    );
-    return {
-      ...group,
-      occurrences,
-      verified: reviewableOccurrences.length > 0 && reviewableOccurrences.every((current) => current.verified),
-    };
+  const visitGroup = (current: CanonicalFieldGroup, ancestorFrames: GroupLeafReviewFrame[]): CanonicalFieldGroup => {
+    const occurrences = current.occurrences.map((nested) => visitOccurrence(nested, current, ancestorFrames));
+    return occurrences.every((nested, index) => nested === current.occurrences[index])
+      ? current
+      : { ...current, occurrences };
   };
-  return visitOccurrence(occurrence);
+  const verified = visitOccurrence(occurrence, group, ancestorFrames);
+  return deriveGroupConfirmation({ ...group, occurrences: [verified] }, ancestorFrames).occurrences[0];
 }
 
 /** Whether a value carries a genuine non-empty payload, including zero and false. */
@@ -392,10 +526,10 @@ function hasValuePayload(value: unknown): boolean {
   return value !== null && value !== undefined && value !== '';
 }
 
-/** Whether an occurrence or a nested occurrence has been explicitly reviewed. */
+/** Whether an occurrence or nested group carries reviewed or verified state. */
 function occurrenceHasReview(occurrence: CanonicalGroupOccurrence): boolean {
-  return Boolean(occurrence.reviewed) || occurrence.children.some((child) =>
-    child.kind === 'group' && child.occurrences.some(occurrenceHasReview)
+  return Boolean(occurrence.reviewed || occurrence.verified) || occurrence.children.some((child) =>
+    child.kind === 'group' && Boolean(child.reviewed || child.verified || child.occurrences.some(occurrenceHasReview))
   );
 }
 
@@ -405,7 +539,6 @@ export function groupOccurrenceHasContent(occurrence: CanonicalGroupOccurrence):
     hasValuePayload(leaf.value) ||
     hasValuePayload(leaf.displayValue) ||
     leaf.values.some((value) => hasValuePayload(value.value) || hasValuePayload(value.displayValue)) ||
-    Boolean(leaf.attribution?.length || leaf.bboxes.length) ||
     leaf.verified ||
     leaf.mutation !== 'unchanged'
   );
@@ -457,7 +590,7 @@ export function isGroupComponentVisible(component: CanonicalGroupComponent, filt
 
 /** Whether a visible component remains eligible for keyboard review navigation. */
 export function isGroupComponentReviewTarget(component: CanonicalGroupComponent, filter: GroupComponentFilter = {}): boolean {
-  return component.valuesCollection?.canMutate !== false && isGroupComponentVisible(component, filter) && !component.verified;
+  return isGroupComponentVisible(component, filter) && !component.verified;
 }
 
 /** Returns an occurrence's reviewer-visible descendant leaves in source/schema order. */
@@ -529,7 +662,7 @@ export function eligibleGroupReviewTargets(
   filter: GroupComponentFilter = {}
 ): GroupComponentReviewTarget[] {
   return targets.filter((target) => {
-    const component = findGroupComponent(document, target.componentId);
-    return component !== null && canMutateGroupComponent(document, target.componentId) && isGroupComponentReviewTarget(component, filter);
+    const route = findGroupLeafReviewRoute(document, target.componentId);
+    return route !== null && groupLeafReviewability(route).reviewable && isGroupComponentReviewTarget(route.leaf, filter);
   });
 }

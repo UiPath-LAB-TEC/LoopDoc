@@ -9,6 +9,8 @@ import type {
   CanonicalTableCell,
   CanonicalTokenReference,
 } from '@/types/canonical';
+import { groupLeafReviewability, reviewableGroupDescendants } from '@/lib/fieldGroups';
+import type { GroupLeafReviewCollectionResolver, GroupLeafReviewFrame } from '@/lib/fieldGroups';
 import type { SdkExtractionResult } from './sdkNormalize';
 
 type Casing = 'camel' | 'pascal';
@@ -54,6 +56,14 @@ function collection(object: Raw, camel: string, pascal: string): Collection {
   if (raw === null) return { state: 'null', raw };
   return Array.isArray(raw) ? { state: 'array', raw, items: raw } : { state: 'malformed', raw };
 }
+/** Adapts raw collection state for the shared group-route mutability decision. */
+function sourceCollectionRoute(collectionState: Collection): { canMutate: boolean } {
+  return { canMutate: collectionState.state !== 'malformed' };
+}
+/** Guards adapter-owned structural collection edits. */
+function canMutateStructure(canonical: { canMutate?: boolean } | undefined, raw: Collection): boolean {
+  return canonical?.canMutate !== false && raw.state !== 'malformed';
+}
 
 function sourceId(documentId: string, path: Array<string | number>): string {
   const names: Record<string, string> = { resultsDocument: 'ResultsDocument', fields: 'Fields', values: 'Values', components: 'Components' };
@@ -93,6 +103,24 @@ function indexSource(source: Raw, casing: Casing): SourceIndex {
   return index;
 }
 
+/** Resolves cloned raw collections which must agree with canonical group routes. */
+function rawGroupCollectionResolver(index: SourceIndex): GroupLeafReviewCollectionResolver {
+  return (node) => {
+    const id = node.provenance?.sourceId;
+    const source = id && (node.kind === 'group'
+      ? index.groups.get(id)
+      : node.kind === 'occurrence'
+        ? index.occurrences.get(id)
+        : index.components.get(id));
+    if (!source) return [];
+    return [sourceCollectionRoute(collection(
+      source,
+      node.kind === 'occurrence' ? 'components' : 'values',
+      node.kind === 'occurrence' ? 'Components' : 'Values',
+    ))];
+  };
+}
+
 function mutation(value: Editable): string {
   return value.mutation;
 }
@@ -117,8 +145,16 @@ function reference(tokens: CanonicalTokenReference[] | undefined, casing: Casing
 }
 
 /** Patches one represented scalar or cell, retaining its secondary values and unknown metadata. */
-function patchGroupComponent(target: Raw, value: Editable, casing: Casing, sourceBacked: boolean, index?: SourceIndex): Raw {
-  if (sourceBacked && (value.valuesCollection?.canMutate === false || hasMalformedValues(target))) return target;
+function patchGroupComponent(
+  target: Raw,
+  value: Editable,
+  casing: Casing,
+  sourceBacked: boolean,
+  index?: SourceIndex,
+  frames: GroupLeafReviewFrame[] = [],
+  additionalCollections?: GroupLeafReviewCollectionResolver,
+): Raw {
+  if (sourceBacked && !groupLeafReviewability({ frames, leaf: value }, { additionalCollections }).reviewable) return target;
   if (!changed(value, target)) {
     if (!sourceBacked) writeKnown(target, casing, 'dataSource', 'DataSource', DuFramework.ResultsDataSource.Manual);
     return target;
@@ -161,33 +197,42 @@ function patchGroupComponent(target: Raw, value: Editable, casing: Casing, sourc
   return target;
 }
 
-function descendants(occurrence: CanonicalGroupOccurrence): CanonicalGroupComponent[] {
-  return occurrence.children.flatMap((child) => child.kind === 'component' ? [child] : child.occurrences.flatMap(descendants));
-}
-/** Returns descendants whose source Values collection can safely contribute to confirmation. */
-function reviewableDescendants(occurrence: CanonicalGroupOccurrence): CanonicalGroupComponent[] {
-  return descendants(occurrence).filter((component) => component.valuesCollection?.canMutate !== false);
-}
 /** Detects an explicit leaf verification against its represented source state. */
 function leafVerificationChanged(component: CanonicalGroupComponent, index: SourceIndex): boolean {
   const source = component.provenance && index.components.get(component.provenance.sourceId);
   if (!source) return component.origin === 'added';
-  if (Boolean(readKnown(source, 'operatorConfirmed', 'OperatorConfirmed')) !== component.verified) return true;
-  const primary = component.primaryValueProvenance && index.values.get(component.primaryValueProvenance.sourceId);
-  return primary ? Boolean(readKnown(primary, 'operatorConfirmed', 'OperatorConfirmed')) !== component.verified : false;
+  const baseline = component.originalGroupState?.verified ?? Boolean(readKnown(source, 'operatorConfirmed', 'OperatorConfirmed'));
+  return baseline !== component.verified;
 }
 /** Parent confirmation changes only after explicit review, structural intent, leaf mutation, or source-backed verification. */
-function occurrenceHasIntent(occurrence: CanonicalGroupOccurrence, index: SourceIndex): boolean {
+function occurrenceHasIntent(
+  group: CanonicalFieldGroup,
+  occurrence: CanonicalGroupOccurrence,
+  index: SourceIndex,
+  ancestorFrames: GroupLeafReviewFrame[],
+  additionalCollections: GroupLeafReviewCollectionResolver,
+): boolean {
+  const reviewable = new Set(reviewableGroupDescendants(group, occurrence, { ancestorFrames, additionalCollections }));
+  if (!reviewable.size) return false;
   return Boolean(occurrence.structurallyChanged) ||
-    (Boolean(occurrence.reviewed) && reviewableDescendants(occurrence).length > 0) || occurrence.children.some((child) =>
+    (Boolean(occurrence.reviewed) && reviewable.size > 0) || occurrence.children.some((child) =>
     child.kind === 'component'
-      ? child.valuesCollection?.canMutate !== false && (child.mutation !== 'unchanged' || leafVerificationChanged(child, index))
-      : groupHasIntent(child, index)
+      ? reviewable.has(child) && (child.mutation !== 'unchanged' || leafVerificationChanged(child, index))
+      : groupHasIntent(child, index, [...ancestorFrames, { group, occurrence }], additionalCollections)
   );
 }
 /** Group intent includes its own controls and every represented descendant branch. */
-function groupHasIntent(group: CanonicalFieldGroup, index: SourceIndex): boolean {
-  return Boolean(group.reviewed || group.structurallyChanged || group.deletedOccurrenceIds.length) || group.occurrences.some((occurrence) => occurrenceHasIntent(occurrence, index));
+function groupHasIntent(
+  group: CanonicalFieldGroup,
+  index: SourceIndex,
+  ancestorFrames: GroupLeafReviewFrame[],
+  additionalCollections: GroupLeafReviewCollectionResolver,
+): boolean {
+  const hasReviewableDescendant = group.occurrences.some((occurrence) =>
+    reviewableGroupDescendants(group, occurrence, { ancestorFrames, additionalCollections }).length > 0
+  );
+  return hasReviewableDescendant && (Boolean(group.reviewed || group.structurallyChanged || group.deletedOccurrenceIds.length) ||
+    group.occurrences.some((occurrence) => occurrenceHasIntent(group, occurrence, index, ancestorFrames, additionalCollections)));
 }
 function materialized(child: CanonicalGroupComponent | CanonicalFieldGroup): boolean {
   if (child.origin === 'added') return true;
@@ -211,19 +256,20 @@ function newComponent(component: CanonicalGroupComponent, casing: Casing, index:
   writeKnown(target, casing, 'values', 'Values', []);
   return patchGroupComponent(target, component, casing, false, index);
 }
-function newOccurrence(occurrence: CanonicalGroupOccurrence, group: CanonicalFieldGroup, casing: Casing, index: SourceIndex): Raw {
+function newOccurrence(occurrence: CanonicalGroupOccurrence, group: CanonicalFieldGroup, casing: Casing, index: SourceIndex, ancestorFrames: GroupLeafReviewFrame[] = [], additionalCollections: GroupLeafReviewCollectionResolver = () => []): Raw {
   const prototype = group.occurrencePrototypeSourceId ? index.occurrences.get(group.occurrencePrototypeSourceId) : undefined;
   const target: Raw = {};
   for (const key of ['occurrenceExtension', 'OccurrenceExtension', 'nestedOccurrenceExtension', 'NestedOccurrenceExtension', 'occurrencePrototypeExtension', 'OccurrencePrototypeExtension']) {
     if (prototype && Object.prototype.hasOwnProperty.call(prototype, key)) target[key] = prototype[key];
   }
-  const components = occurrence.children.filter(materialized).map((child) => child.kind === 'component' ? newComponent(child, casing, index) : newGroup(child, casing, index));
+  const frames = [...ancestorFrames, { group, occurrence }];
+  const components = occurrence.children.filter(materialized).map((child) => child.kind === 'component' ? newComponent(child, casing, index) : newGroup(child, casing, index, frames, additionalCollections));
   writeKnown(target, casing, 'components', 'Components', components);
-  const leaves = reviewableDescendants(occurrence); const confirmed = leaves.length > 0 && leaves.every((leaf) => leaf.verified);
+  const leaves = reviewableGroupDescendants(group, occurrence, { ancestorFrames, additionalCollections }); const confirmed = leaves.length > 0 && leaves.every((leaf) => leaf.verified);
   writeKnown(target, casing, 'operatorConfirmed', 'OperatorConfirmed', confirmed);
   return target;
 }
-function newGroup(group: CanonicalFieldGroup, casing: Casing, index: SourceIndex): Raw {
+function newGroup(group: CanonicalFieldGroup, casing: Casing, index: SourceIndex, ancestorFrames: GroupLeafReviewFrame[] = [], additionalCollections: GroupLeafReviewCollectionResolver = () => []): Raw {
   const prototype = group.prototypeSourceId ? index.components.get(group.prototypeSourceId) : undefined;
   const target = prototype ? clone(prototype) : {};
   clearNewNodeState(target, true);
@@ -231,23 +277,20 @@ function newGroup(group: CanonicalFieldGroup, casing: Casing, index: SourceIndex
   writeKnown(target, casing, 'fieldName', 'FieldName', group.name);
   writeKnown(target, casing, 'fieldType', 'FieldType', group.schema.length ? 'FieldGroup' : 'FieldGroup');
   writeKnown(target, casing, 'dataSource', 'DataSource', DuFramework.ResultsDataSource.Manual);
-  writeKnown(target, casing, 'values', 'Values', group.occurrences.filter(materializedOccurrence).map((occurrence) => newOccurrence(occurrence, group, casing, index)));
-  const leaves = group.occurrences.flatMap(reviewableDescendants);
+  writeKnown(target, casing, 'values', 'Values', group.occurrences.filter(materializedOccurrence).map((occurrence) => newOccurrence(occurrence, group, casing, index, ancestorFrames, additionalCollections)));
+  const leaves = group.occurrences.flatMap((occurrence) => reviewableGroupDescendants(group, occurrence, { ancestorFrames, additionalCollections }));
   writeKnown(target, casing, 'operatorConfirmed', 'OperatorConfirmed', leaves.length > 0 && leaves.every((leaf) => leaf.verified));
   return target;
 }
-/** Identifies a component whose Values collection cannot safely be patched. */
-function hasMalformedValues(component: Raw): boolean {
-  return collection(component, 'values', 'Values').state === 'malformed';
-}
-
-function patchOccurrence(target: Raw, occurrence: CanonicalGroupOccurrence, casing: Casing, index: SourceIndex): Raw {
+function patchOccurrence(target: Raw, occurrence: CanonicalGroupOccurrence, group: CanonicalFieldGroup, casing: Casing, index: SourceIndex, ancestorFrames: GroupLeafReviewFrame[], additionalCollections: GroupLeafReviewCollectionResolver): Raw {
+  const sourceComponents = collection(target, 'components', 'Components');
+  if (!canMutateStructure(occurrence.componentsCollection, sourceComponents)) return target;
+  const frames = [...ancestorFrames, { group, occurrence }];
   const children = new Map<Raw, CanonicalGroupComponent | CanonicalFieldGroup>();
   occurrence.children.forEach((child) => { const raw = child.provenance && index.components.get(child.provenance.sourceId); if (raw) children.set(raw, child); });
-  const sourceComponents = collection(target, 'components', 'Components');
   const output = (sourceComponents.items ?? []).map((entry) => {
     const raw = record(entry); const child = raw && children.get(raw);
-    return !raw || hasMalformedValues(raw) || !child ? entry : child.kind === 'component' ? patchGroupComponent(raw, child, casing, true, index) : patchGroup(raw, child, casing, index);
+    return !raw || !child ? entry : child.kind === 'component' ? patchGroupComponent(raw, child, casing, true, index, frames, additionalCollections) : patchGroup(raw, child, casing, index, frames, additionalCollections);
   });
   const additions = occurrence.children.filter((child) => !child.provenance && materialized(child));
   if (additions.length && sourceComponents.state !== 'malformed') {
@@ -265,51 +308,52 @@ function patchOccurrence(target: Raw, occurrence: CanonicalGroupOccurrence, casi
     for (const entry of output) {
       const raw = record(entry); const anchor = raw && children.get(raw);
       before.get(anchor as CanonicalGroupComponent | CanonicalFieldGroup)?.forEach((child) =>
-        merged.push(child.kind === 'component' ? newComponent(child, casing, index) : newGroup(child, casing, index))
+        merged.push(child.kind === 'component' ? newComponent(child, casing, index) : newGroup(child, casing, index, frames, additionalCollections))
       );
       merged.push(entry);
     }
-    atEnd.forEach((child) => merged.push(child.kind === 'component' ? newComponent(child, casing, index) : newGroup(child, casing, index)));
+    atEnd.forEach((child) => merged.push(child.kind === 'component' ? newComponent(child, casing, index) : newGroup(child, casing, index, frames, additionalCollections)));
     writeKnown(target, casing, 'components', 'Components', merged);
   }
-  const leaves = reviewableDescendants(occurrence); const confirmed = leaves.length > 0 && leaves.every((leaf) => leaf.verified);
-  if (occurrenceHasIntent(occurrence, index)) writeKnown(target, casing, 'operatorConfirmed', 'OperatorConfirmed', confirmed);
+  const leaves = reviewableGroupDescendants(group, occurrence, { ancestorFrames, additionalCollections }); const confirmed = leaves.length > 0 && leaves.every((leaf) => leaf.verified);
+  if (occurrenceHasIntent(group, occurrence, index, ancestorFrames, additionalCollections)) writeKnown(target, casing, 'operatorConfirmed', 'OperatorConfirmed', confirmed);
   return target;
 }
-function patchGroup(target: Raw, group: CanonicalFieldGroup, casing: Casing, index: SourceIndex): Raw {
+function patchGroup(target: Raw, group: CanonicalFieldGroup, casing: Casing, index: SourceIndex, ancestorFrames: GroupLeafReviewFrame[] = [], additionalCollections: GroupLeafReviewCollectionResolver = () => []): Raw {
+  const sourceValues = collection(target, 'values', 'Values');
+  if (!canMutateStructure(group.valuesCollection, sourceValues)) return target;
   const deleted = new Set(group.deletedOccurrenceIds);
   const occurrences = new Map(group.occurrences.filter((occurrence) => occurrence.origin === 'source').map((occurrence) => [occurrence.id, occurrence]));
   const ids = new Map<Raw, string>(); index.occurrences.forEach((raw, id) => ids.set(raw, id));
-  const sourceValues = collection(target, 'values', 'Values');
   const output: unknown[] = [];
   (sourceValues.items ?? []).forEach((entry) => {
     const raw = record(entry); const id = raw && ids.get(raw);
     if (id && deleted.has(id)) return;
     const occurrence = id && occurrences.get(id);
-    output.push(raw && occurrence ? patchOccurrence(raw, occurrence, casing, index) : entry);
+    output.push(raw && occurrence ? patchOccurrence(raw, occurrence, group, casing, index, ancestorFrames, additionalCollections) : entry);
   });
   const additions = group.occurrences.filter((occurrence) =>
     occurrence.origin === 'added' || (occurrence.origin === 'taxonomy-placeholder' && materializedOccurrence(occurrence))
   );
   if (sourceValues.state === 'array') {
-    additions.forEach((occurrence) => output.push(newOccurrence(occurrence, group, casing, index)));
+    additions.forEach((occurrence) => output.push(newOccurrence(occurrence, group, casing, index, ancestorFrames, additionalCollections)));
     if (deleted.size || additions.length) {
       writeKnown(target, casing, 'values', 'Values', output);
       writeKnown(target, casing, 'isMissing', 'IsMissing', output.length === 0);
       writeKnown(target, casing, 'dataSource', 'DataSource', DuFramework.ResultsDataSource.ManuallyChanged);
     }
   } else if (additions.length && sourceValues.state !== 'malformed') {
-    const added = additions.map((occurrence) => newOccurrence(occurrence, group, casing, index));
+    const added = additions.map((occurrence) => newOccurrence(occurrence, group, casing, index, ancestorFrames, additionalCollections));
     writeKnown(target, casing, 'values', 'Values', added);
     writeKnown(target, casing, 'isMissing', 'IsMissing', added.length === 0);
     writeKnown(target, casing, 'dataSource', 'DataSource', DuFramework.ResultsDataSource.ManuallyChanged);
   }
   const retained = group.occurrences.filter((occurrence) => !deleted.has(occurrence.id));
-  const reviewableOccurrences = retained.filter((occurrence) => reviewableDescendants(occurrence).length > 0);
+  const reviewableOccurrences = retained.filter((occurrence) => reviewableGroupDescendants(group, occurrence, { ancestorFrames, additionalCollections }).length > 0);
   const confirmed = reviewableOccurrences.length > 0 && reviewableOccurrences.every((occurrence) =>
-    reviewableDescendants(occurrence).every((leaf) => leaf.verified)
+    reviewableGroupDescendants(group, occurrence, { ancestorFrames, additionalCollections }).every((leaf) => leaf.verified)
   );
-  if (groupHasIntent(group, index)) writeKnown(target, casing, 'operatorConfirmed', 'OperatorConfirmed', confirmed);
+  if (groupHasIntent(group, index, ancestorFrames, additionalCollections)) writeKnown(target, casing, 'operatorConfirmed', 'OperatorConfirmed', confirmed);
   return target;
 }
 
@@ -343,7 +387,18 @@ function patchLegacyField(target: Raw, field: CanonicalField, casing: Casing): R
   if (action !== 'unchanged') {
     writeKnown(target, casing, 'isMissing', 'IsMissing', missing);
     writeKnown(target, casing, 'dataSource', 'DataSource', DuFramework.ResultsDataSource.ManuallyChanged);
-    if (missing) writeKnown(target, casing, 'values', 'Values', output.slice(1));
+    if (missing) {
+      const primary = record(output[0]);
+      if (primary) {
+        writeKnown(primary, casing, 'value', 'Value', null);
+        writeKnown(primary, casing, 'unformattedValue', 'UnformattedValue', null);
+        deleteKnown(primary, 'reference', 'Reference');
+        deleteKnown(primary, 'derivedFields', 'DerivedFields');
+        writeKnown(primary, casing, 'operatorConfirmed', 'OperatorConfirmed', field.verified);
+        output.splice(0, 1, primary);
+      }
+      if (values.state !== 'malformed') writeKnown(target, casing, 'values', 'Values', output);
+    }
     else {
       const primary = record(output[0]) ?? {};
       const edited = editableValue(field);
@@ -431,7 +486,16 @@ function patchLegacyTable(table: Raw, canonicalTable: CanonicalTable, casing: Ca
         writeKnown(target, casing, 'isMissing', 'IsMissing', missing);
         writeKnown(target, casing, 'dataSource', 'DataSource', source ? DuFramework.ResultsDataSource.ManuallyChanged : DuFramework.ResultsDataSource.Manual);
         if (missing) {
-          writeKnown(target, casing, 'values', 'Values', source ? cellOutput.slice(1) : []);
+          const primary = record(cellOutput[0]);
+          if (primary) {
+            writeKnown(primary, casing, 'value', 'Value', null);
+            writeKnown(primary, casing, 'unformattedValue', 'UnformattedValue', null);
+            deleteKnown(primary, 'reference', 'Reference');
+            deleteKnown(primary, 'derivedFields', 'DerivedFields');
+            writeKnown(primary, casing, 'operatorConfirmed', 'OperatorConfirmed', cell.verified);
+            cellOutput.splice(0, 1, primary);
+          }
+          if (cellValues.state !== 'malformed') writeKnown(target, casing, 'values', 'Values', cellOutput);
         } else {
           const primary = record(cellOutput[0]) ?? {};
           writeKnown(primary, casing, 'value', 'Value', edited.value); writeKnown(primary, casing, 'unformattedValue', 'UnformattedValue', edited.displayValue);
@@ -454,7 +518,7 @@ function patchLegacyTable(table: Raw, canonicalTable: CanonicalTable, casing: Ca
 
 /** Converts reviewed canonical state to a bare extraction result without global key recasing. */
 export function toValidatedExtractionResult(source: Record<string, unknown> | SdkExtractionResult, document: CanonicalDocument, options: { casing?: Casing } = {}): Record<string, unknown> {
-  const result = clone(source as Raw); const casing = options.casing ?? ('ResultsDocument' in result ? 'pascal' : 'camel'); const index = indexSource(result, casing);
+  const result = clone(source as Raw); const casing = options.casing ?? ('ResultsDocument' in result ? 'pascal' : 'camel'); const index = indexSource(result, casing); const additionalCollections = rawGroupCollectionResolver(index);
   const documentResult = record(readKnown(result, 'resultsDocument', 'ResultsDocument')); if (!documentResult) return result;
   const fieldsCollection = collection(documentResult, 'fields', 'Fields');
   const fields = fieldsCollection.state === 'array' ? fieldsCollection.items! : [];
@@ -478,7 +542,7 @@ export function toValidatedExtractionResult(source: Record<string, unknown> | Sd
     return raw && table ? patchLegacyTable(raw, table, casing) : entry;
   });
   if (tablesCollection.state === 'array') writeKnown(documentResult, casing, 'tables', 'Tables', patchedTables);
-  for (const group of document.fieldGroups ?? []) { const target = group.provenance && index.groups.get(group.provenance.sourceId); if (target) patchGroup(target, group, casing, index); }
+  for (const group of document.fieldGroups ?? []) { const target = group.provenance && index.groups.get(group.provenance.sourceId); if (target) patchGroup(target, group, casing, index, [], additionalCollections); }
   if (readKnown(result, 'documentId', 'DocumentId') === undefined) writeKnown(result, casing, 'documentId', 'DocumentId', document.documentId);
   return result;
 }

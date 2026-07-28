@@ -12,12 +12,12 @@ import { useActiveTimer } from '@/hooks/useActiveTimer';
 import { cn, confidenceLevel } from '@/lib/utils';
 import SettingsPanel from '@/components/settings/SettingsPanel';
 import { isReviewableTableCell } from '@/lib/reviewProfile';
-import { findFieldGroup, findGroupComponent, findGroupOccurrence, groupComponentLabel, groupDescendantComponents } from '@/lib/fieldGroups';
+import { canMutateGroupComponent, findFieldGroup, findGroupComponent, findGroupOccurrence, groupComponentLabel, groupDescendantComponents, isGroupComponentReviewTarget } from '@/lib/fieldGroups';
 import SplitPane from '@/components/layout/SplitPane';
 import DocumentViewer from '@/components/viewer/DocumentViewer';
 import ExtractionPanel from '@/components/panel/ExtractionPanel';
 import TableGrid from '@/components/table/TableGrid';
-import type { CanonicalDocument, CanonicalGroupComponent, CanonicalTable, CanonicalTableCell, ProjectionWarning } from '@/types/canonical';
+import type { CanonicalDocument, CanonicalTable, CanonicalTableCell, ProjectionWarning } from '@/types/canonical';
 
 function formatTime(seconds: number): string {
   if (seconds < 60) return `${Math.round(seconds)}s`;
@@ -65,11 +65,6 @@ function tableReviewCells(document: NonNullable<ReturnType<typeof useDocumentSto
   return table.rows.flatMap((row) =>
     row.cells.filter((_, colIndex) => isReviewableTableCell(document, table.id, colIndex))
   );
-}
-
-/** Returns whether a group descendant can participate in review accounting. */
-function isReviewableGroupDescendant(component: CanonicalGroupComponent): boolean {
-  return component.valuesCollection?.canMutate !== false;
 }
 
 function tableIsVerified(
@@ -181,12 +176,12 @@ export default function ReviewPage() {
 
     const groupComponents = (document.fieldGroups ?? [])
       .flatMap((group) => group.occurrences.flatMap(groupDescendantComponents))
-      .filter(isReviewableGroupDescendant);
+      .filter((component) => canMutateGroupComponent(document, component.id));
     const reviewQueueFields = document.fields.filter(
       (field) => !field.verified && (field.isMissing || confidenceLevel(field.confidence, thresholds) !== 'high')
     );
     const reviewQueueGroupComponents = groupComponents.filter(
-      (component) => !component.verified && (component.isMissing || confidenceLevel(component.confidence, thresholds) !== 'high')
+      (component) => isGroupComponentReviewTarget(component, { lowConfidenceOnly: true, thresholds })
     );
     const reviewQueueCells = document.tables.flatMap((table) =>
       table.rows.flatMap((row, rowIndex) =>
@@ -351,7 +346,7 @@ export default function ReviewPage() {
       ? currentDocument.fields.filter((field) => !field.verified).length +
         (currentDocument.fieldGroups ?? [])
           .flatMap((group) => group.occurrences.flatMap(groupDescendantComponents))
-          .filter(isReviewableGroupDescendant)
+          .filter((component) => canMutateGroupComponent(currentDocument, component.id))
           .filter((component) => !component.verified).length +
         currentDocument.tables.reduce(
           (sum, table) => sum + table.rows.reduce(

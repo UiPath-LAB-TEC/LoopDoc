@@ -8,9 +8,11 @@ import { fireEvent, renderReact, textContent } from '../../test/renderReact.mjs'
 import { createPanelHarness, normalizedFieldGroupFixture } from './fieldGroupRenderHarness.mjs';
 
 function normalizedProductionFieldGroupFixture() {
+  const fieldGroups = loadTsModule(new URL('../../lib/fieldGroups.ts', import.meta.url));
   const raw = JSON.parse(readFileSync(new URL('../../lib/adapters/uipath/fixtures/api-v2-field-groups/input_results.json', import.meta.url), 'utf8'));
   const { normalizeSdkExtractionResult, sdkExtractionResultFromRaw } = loadTsModule(
-    new URL('../../lib/adapters/uipath/sdkNormalize.ts', import.meta.url)
+    new URL('../../lib/adapters/uipath/sdkNormalize.ts', import.meta.url),
+    { require: { '@/lib/fieldGroups': fieldGroups } }
   );
   const sdk = sdkExtractionResultFromRaw(raw);
   assert.ok(sdk);
@@ -91,17 +93,19 @@ test('panel hides empty filtered group sections but retains an actionable empty 
   }
 });
 
-test('panel progress keeps every descendant leaf in its total after a group leaf is verified', () => {
+test('panel progress excludes blocked placeholders while retaining actionable descendant totals', () => {
   const { ExtractionPanel, store } = createPanelHarness();
-  store.getState().loadCanonicalDocument(normalizedFieldGroupFixture());
+  const document = normalizedFieldGroupFixture();
+  document.fieldGroups[0].occurrences[0].children[0].valuesCollection = { state: 'malformed', canMutate: false };
+  store.getState().loadCanonicalDocument(document);
   store.getState().openGroupOccurrence('documents', 'document-one');
   const view = renderReact(React.createElement(ExtractionPanel));
   const statTexts = () => view.root.findAll((node) => node.type === 'span').map(textContent);
 
   try {
-    assert.ok(statTexts().includes('5 total'));
-    fireEvent(view.getByRole('button', { name: 'Verify Documents 1 · Document index' }), 'onClick');
-    assert.ok(statTexts().includes('5 total'));
+    assert.ok(statTexts().includes('4 total'));
+    fireEvent(view.getByRole('button', { name: 'Verify Document type' }), 'onClick');
+    assert.ok(statTexts().includes('4 total'));
     assert.ok(statTexts().includes('1 human verified'));
   } finally {
     view.unmount();

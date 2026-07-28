@@ -347,7 +347,10 @@ test('C8 lifecycle loads, mutates, and uploads a PascalCase ZIP field-group arti
     const raw = lifecycleFixture();
     const sourceBytes = strToU8(JSON.stringify(raw));
     const inputBytes = zipSync({ 'preserved-member.json': sourceBytes });
-    const sdkNormalize = loadTsModule(new URL('../lib/adapters/uipath/sdkNormalize.ts', import.meta.url));
+    const fieldGroups = loadTsModule(new URL('../lib/fieldGroups.ts', import.meta.url));
+    const sdkNormalize = loadTsModule(new URL('../lib/adapters/uipath/sdkNormalize.ts', import.meta.url), {
+      require: { '@/lib/fieldGroups': fieldGroups },
+    });
     const order = [];
     let uploaded = null;
     const artifactModule = loadArtifactModule(async (uri) => {
@@ -375,6 +378,7 @@ test('C8 lifecycle loads, mutates, and uploads a PascalCase ZIP field-group arti
         '@uipath/uipath-typescript/document-understanding': {
           DuFramework: { ResultsDataSource: { Manual: 'Manual', ManuallyChanged: 'ManuallyChanged' } },
         },
+        '@/lib/fieldGroups': fieldGroups,
       },
     });
     const validationModule = loadTsModule(new URL('./useUiPathValidationStore.ts', import.meta.url), {

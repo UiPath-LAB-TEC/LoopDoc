@@ -589,16 +589,24 @@ test('read-only state blocks every group mutation action and confirm-all include
 test('malformed ancestor collections block group leaf store mutations', () => {
   const useDocumentStore = createStoreHarness();
   const document = groupDocument();
-  const leaf = document.fieldGroups[0].occurrences[0].children[0];
-  leaf.valuesCollection = { state: 'malformed', canMutate: false };
+  const outerGroup = document.fieldGroups[0];
+  const leaf = outerGroup.occurrences[0].children[0];
+  const nestedLeaf = groupLeaf('nested-blocked', 'nested');
+  const nestedOccurrence = testOccurrence('nested-blocked-occurrence', 'nested-blocked-group', [nestedLeaf]);
+  outerGroup.occurrences[0].children.push(testGroup('nested-blocked-group', [nestedOccurrence]));
+  outerGroup.valuesCollection = { state: 'malformed', canMutate: false };
   useDocumentStore.getState().loadCanonicalDocument(document);
   const before = JSON.stringify(useDocumentStore.getState().document);
 
   useDocumentStore.getState().verifyGroupComponent(leaf.id);
   useDocumentStore.getState().updateGroupComponentValue(leaf.id, 'blocked');
   useDocumentStore.getState().markGroupComponentMissing(leaf.id);
+  useDocumentStore.getState().verifyGroupOccurrence(nestedOccurrence.id);
 
   assert.equal(JSON.stringify(useDocumentStore.getState().document), before);
+  const blockedOccurrence = groupState(useDocumentStore).occurrences[0].children[1].occurrences[0];
+  assert.equal(blockedOccurrence.children[0].verified, false);
+  assert.equal(blockedOccurrence.verified, false);
 });
 
 test('scalar and table edits record source mutation intent and restore it to unchanged', () => {
@@ -790,6 +798,8 @@ test('occurrence verification skips malformed-only leaves and derives confirmati
     values: [], confidence: -1, isMissing: true, valuesCollection: { state: 'array', canMutate: false },
   }));
   useDocumentStore.getState().loadCanonicalDocument(document);
+  useDocumentStore.getState().setActiveGroupComponent('malformed-only');
+  assert.notEqual(useDocumentStore.getState().activeGroupComponentId, 'malformed-only');
 
   useDocumentStore.getState().verifyGroupOccurrence('occurrence-a');
 
@@ -916,19 +926,22 @@ test('bulk confirmation verifies nested primary values and every ancestor occurr
   });
   document.fieldGroups[0].occurrences = [{
     ...document.fieldGroups[0].occurrences[0],
-    children: [testGroup('nested-group', [testOccurrence('nested-occurrence', 'nested-group', [deepLeaf])])],
+    children: [testGroup('nested-group', [testOccurrence('nested-occurrence', 'nested-group', [deepLeaf])]), groupLeaf('valid-sibling', 'valid')],
   }];
+  document.fieldGroups[0].occurrences[0].children[0].valuesCollection = { state: 'malformed', canMutate: false };
   useDocumentStore.getState().loadCanonicalDocument(document);
 
   useDocumentStore.getState().confirmUnverifiedReviewTargets();
 
   const root = groupState(useDocumentStore);
   const nested = root.occurrences[0].children[0];
-  const leaf = nested.occurrences[0].children[0];
-  assert.equal(leaf.verified, true);
-  assert.equal(leaf.values[0].verified, true);
-  assert.equal(nested.occurrences[0].verified, true);
-  assert.equal(nested.verified, true);
+  const blockedLeaf = nested.occurrences[0].children[0];
+  const validSibling = root.occurrences[0].children[1];
+  assert.equal(blockedLeaf.verified, false);
+  assert.equal(blockedLeaf.values[0].verified, false);
+  assert.equal(nested.occurrences[0].verified, false);
+  assert.equal(nested.verified, false);
+  assert.equal(validSibling.verified, true);
   assert.equal(root.occurrences[0].verified, true);
   assert.equal(root.verified, true);
 });

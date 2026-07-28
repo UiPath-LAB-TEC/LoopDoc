@@ -12,7 +12,7 @@ import { CheckCheck, ShieldCheck } from 'lucide-react';
 import type { CanonicalField, CanonicalFieldGroup } from '@/types/canonical';
 import { useDocumentStore } from '@/store/useDocumentStore';
 import { useReviewPreferencesStore } from '@/store/useReviewPreferencesStore';
-import { allGroupComponents, isFieldGroupVisible } from '@/lib/fieldGroups';
+import { allGroupComponents, canMutateGroupComponent, isFieldGroupVisible, isGroupComponentReviewTarget } from '@/lib/fieldGroups';
 import { cn, confidenceLevel } from '@/lib/utils';
 import FieldItem from './FieldItem';
 import BusinessRulesPanel from './BusinessRulesPanel';
@@ -61,6 +61,7 @@ function sortFieldsSpatially(fields: CanonicalField[]): CanonicalField[] {
 }
 
 export default function ExtractionPanel() {
+  const document = useDocumentStore((s) => s.document);
   const documentTypeName = useDocumentStore((s) => s.document?.documentTypeName ?? null);
   const fields = useDocumentStore((s) => s.document?.fields ?? null);
   const fieldGroups = useDocumentStore((s) => s.document?.fieldGroups ?? EMPTY_FIELD_GROUPS);
@@ -117,8 +118,10 @@ export default function ExtractionPanel() {
   );
 
   const stats = useMemo(() => {
-    if (!fields) return null;
-    const groupComponents = allGroupComponents({ fieldGroups });
+    if (!fields || !document) return null;
+    const groupComponents = allGroupComponents(document).filter((component) =>
+      canMutateGroupComponent(document, component.id)
+    );
     const total = fields.length + groupComponents.length;
     const allComponents = [...fields, ...groupComponents];
     const autoVerified = allComponents.filter((f) => f.verified && f.autoVerifiedByBusinessRule).length;
@@ -127,12 +130,10 @@ export default function ExtractionPanel() {
       (f) => !f.verified && (f.isMissing || confidenceLevel(f.confidence, thresholds) !== 'high')
     ).length + groupComponents.filter(
       (component) =>
-        component.valuesCollection?.canMutate !== false &&
-        !component.verified &&
-        (component.isMissing || confidenceLevel(component.confidence, thresholds) !== 'high')
+        isGroupComponentReviewTarget(component, { lowConfidenceOnly: true, thresholds })
     ).length;
     return { total, autoVerified, humanVerified, needsReview };
-  }, [fields, fieldGroups, thresholds]);
+  }, [document, fields, thresholds]);
   const progressSegments = useMemo(() => {
     if (!stats || stats.total === 0) return [];
 

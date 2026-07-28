@@ -18,6 +18,7 @@ import type {
   ProjectionWarning,
 } from '@/types/canonical';
 import type { ExtractionResultCasing } from '@/lib/uipath/validationArtifacts';
+import { deriveGroupConfirmation } from '@/lib/fieldGroups';
 
 export type SdkExtractionResult = DuFramework.ExtractionResult;
 type SdkResultsValue = DuFramework.ResultsValue;
@@ -549,11 +550,6 @@ function sourceCollection(
   return { state: 'malformed', canMutate: false };
 }
 
-/** Returns whether a group leaf can participate in review and confirmation. */
-function isReviewableGroupComponent(component: CanonicalGroupComponent): boolean {
-  return component.valuesCollection?.canMutate !== false;
-}
-
 /** Normalizes a group box, recording invalid source geometry rather than clamping it. */
 function normalizeGroupBox(
   token: SdkResultsValueTokens,
@@ -569,14 +565,14 @@ function normalizeGroupBox(
   if (
     box.length !== 4 || ![top, left, width, height, pageWidth, pageHeight].every(Number.isFinite) ||
     (pageWidth ?? 0) <= 0 || (pageHeight ?? 0) <= 0 || top < 0 || left < 0 || width <= 0 || height <= 0 ||
-    !Number.isInteger(token.page ?? 0) || (token.page ?? 0) < 0 ||
-    (pageCount !== undefined && (token.page ?? 0) >= pageCount) ||
+    typeof token.page !== 'number' || !Number.isFinite(token.page) || !Number.isInteger(token.page) || token.page < 0 ||
+    (pageCount !== undefined && token.page >= pageCount) ||
     !normalized.every(Number.isFinite) || normalized[0] + normalized[2] > 1 || normalized[1] + normalized[3] > 1
   ) {
     warnings.add({ code: 'invalid-coordinate', message: `Invalid coordinate for ${context.name}.`, ...warningDetails(context), sourcePath: context.path });
     return null;
   }
-  return { page: token.page ?? 0, x: normalized[0], y: normalized[1], w: normalized[2], h: normalized[3] };
+  return { page: token.page, x: normalized[0], y: normalized[1], w: normalized[2], h: normalized[3] };
 }
 
 function groupBboxes(values: unknown, context: { path: Array<string | number>; groupId: string; occurrenceId: string; componentId: string; name: string }, warnings: ReturnType<typeof warningCollector>, pageCount: number | undefined): NormalizedBBox[] {
@@ -716,6 +712,41 @@ function taxonomyRepeatable(node: Record<string, unknown> | null): boolean | und
   return undefined;
 }
 
+/** Retains source cardinality only when the original Values member is an array. */
+function sourceRepeatability(values: unknown): Pick<CanonicalFieldGroup, 'repeatable' | 'repeatabilitySource'> {
+  return Array.isArray(values)
+    ? { repeatable: values.length > 1, repeatabilitySource: 'source' }
+    : { repeatable: false };
+}
+
+/** A placeholder is safe only when an authority explicitly establishes one occurrence. */
+function isKnownNonRepeating(group: Pick<CanonicalGroupSchemaNode, 'repeatable' | 'repeatabilitySource'>): boolean {
+  return group.repeatabilitySource !== undefined && group.repeatable === false;
+}
+
+/** Merges cardinality evidence without letting unknown source data become known. */
+function mergeRepeatability(
+  current: Pick<CanonicalGroupSchemaNode, 'repeatable' | 'repeatabilitySource'>,
+  incoming: Pick<CanonicalGroupSchemaNode, 'repeatable' | 'repeatabilitySource'>
+): Pick<CanonicalGroupSchemaNode, 'repeatable' | 'repeatabilitySource'> {
+  if (current.repeatabilitySource === 'taxonomy') {
+    return { repeatable: current.repeatable ?? false, repeatabilitySource: 'taxonomy' };
+  }
+  if (incoming.repeatabilitySource === 'taxonomy') {
+    return { repeatable: incoming.repeatable ?? false, repeatabilitySource: 'taxonomy' };
+  }
+  if (current.repeatabilitySource === 'source' && incoming.repeatabilitySource === 'source') {
+    return { repeatable: current.repeatable === true || incoming.repeatable === true, repeatabilitySource: 'source' };
+  }
+  if (current.repeatabilitySource === 'source') {
+    return { repeatable: current.repeatable ?? false, repeatabilitySource: 'source' };
+  }
+  if (incoming.repeatabilitySource === 'source') {
+    return { repeatable: incoming.repeatable ?? false, repeatabilitySource: 'source' };
+  }
+  return { repeatable: false };
+}
+
 function schemaFromNode(node: Record<string, unknown>, slotId: string): CanonicalGroupSchemaNode | null {
   const fieldId = node.fieldId ?? node.FieldId;
   if (typeof fieldId !== 'string' || !fieldId) return null;
@@ -746,15 +777,13 @@ function mergeSchemaChildren(
     }
     const current = merged[index];
     if (current.kind !== 'group' || node.kind !== 'group') continue;
-    const taxonomyGoverned = current.repeatabilitySource === 'taxonomy';
     merged[index] = {
       ...current,
       sourceFieldType: current.sourceFieldType || node.sourceFieldType,
       prototypeSourceId: current.prototypeSourceId ?? node.prototypeSourceId,
       provenance: current.provenance ?? node.provenance,
       occurrencePrototypeSourceId: current.occurrencePrototypeSourceId ?? node.occurrencePrototypeSourceId,
-      repeatable: taxonomyGoverned ? current.repeatable : Boolean(current.repeatable) || Boolean(node.repeatable),
-      repeatabilitySource: taxonomyGoverned ? 'taxonomy' : 'source',
+      ...mergeRepeatability(current, node),
       children: mergeSchemaChildren(current.children ?? [], node.children ?? []),
     };
   }
@@ -799,8 +828,9 @@ function mergeSchema(field: GroupDataPoint, path: Array<string | number>, docume
       const index = matchingSlots[ordinal]?.index;
       const explicitRepeatability = taxonomyRepeatable(scopedTaxonomyNode);
       const sourceNode: CanonicalGroupSchemaNode = { slotId: index === undefined ? `source:${fieldId}:${ordinal}` : schema[index].slotId, fieldId, name: String(child.fieldName ?? child.FieldName ?? fieldId), type: groupFieldType(child as SdkResultsDataPoint, scopedTaxonomyNode), kind: nested ? 'group' : 'component', sourceFieldType: String(fieldType ?? ''), prototypeSourceId, provenance: sourceProvenance(documentId, componentPath),
-        ...(nested ? { repeatable: explicitRepeatability ?? (Array.isArray(child.values) && child.values.length > 1),
-          repeatabilitySource: explicitRepeatability === undefined ? 'source' as const : 'taxonomy' as const,
+        ...(nested ? { ...(explicitRepeatability === undefined
+          ? sourceRepeatability(child.values)
+          : { repeatable: explicitRepeatability, repeatabilitySource: 'taxonomy' as const }),
           occurrencePrototypeSourceId: sourceProvenance(documentId, componentPath.concat(valuesKey, 0)).sourceId,
           children: mergeSchema(child as GroupDataPoint, componentPath, documentId, scopedTaxonomyNode, warnings, { groupId: componentId, name: componentName }) } : {}) };
       if (index == null) { schema.push(sourceNode); }
@@ -810,8 +840,7 @@ function mergeSchema(field: GroupDataPoint, path: Array<string | number>, docume
           schema[index] = { ...current, sourceFieldType: sourceNode.sourceFieldType || current.sourceFieldType, prototypeSourceId: current.prototypeSourceId ?? prototypeSourceId };
           continue;
         }
-        const taxonomyGoverned = current.repeatabilitySource === 'taxonomy';
-        schema[index] = { ...current, sourceFieldType: sourceNode.sourceFieldType || current.sourceFieldType, prototypeSourceId: current.prototypeSourceId ?? prototypeSourceId, provenance: current.provenance ?? sourceNode.provenance, occurrencePrototypeSourceId: current.occurrencePrototypeSourceId ?? sourceNode.occurrencePrototypeSourceId, repeatable: taxonomyGoverned ? current.repeatable : Boolean(current.repeatable) || Boolean(sourceNode.repeatable), repeatabilitySource: taxonomyGoverned ? 'taxonomy' : 'source', children: mergeSchemaChildren(current.children ?? [], sourceNode.children ?? []) };
+        schema[index] = { ...current, sourceFieldType: sourceNode.sourceFieldType || current.sourceFieldType, prototypeSourceId: current.prototypeSourceId ?? prototypeSourceId, provenance: current.provenance ?? sourceNode.provenance, occurrencePrototypeSourceId: current.occurrencePrototypeSourceId ?? sourceNode.occurrencePrototypeSourceId, ...mergeRepeatability(current, sourceNode), children: mergeSchemaChildren(current.children ?? [], sourceNode.children ?? []) };
       }
     }
   }
@@ -825,8 +854,8 @@ function missingComponent(schema: CanonicalGroupSchemaNode, id: string): Canonic
 function placeholderGroup(schema: CanonicalGroupSchemaNode, id: string, valuesKey: string, componentsKey: string): CanonicalFieldGroup {
   const occurrenceId = `${id}/${valuesKey}/placeholder`;
   return {
-    kind: 'group', id, fieldId: schema.fieldId, schemaSlotId: schema.slotId, name: schema.name, type: 'fieldGroup', repeatable: Boolean(schema.repeatable), deletedOccurrenceIds: [], schema: schema.children ?? [], provenance: null, valuesCollection: { state: 'absent', canMutate: true }, origin: 'taxonomy-placeholder', prototypeSourceId: schema.prototypeSourceId, occurrencePrototypeSourceId: schema.occurrencePrototypeSourceId, verified: false, reviewed: false, structurallyChanged: false,
-    occurrences: schema.repeatable ? [] : [{ kind: 'occurrence', id: occurrenceId, groupId: id, origin: 'taxonomy-placeholder', provenance: null, componentsCollection: { state: 'absent', canMutate: true }, verified: false, reviewed: false, structurallyChanged: false, children: (schema.children ?? []).map((child, index) => child.kind === 'component' ? missingComponent(child, `${occurrenceId}/${componentsKey}/schema-${index}`) : placeholderGroup(child, `${occurrenceId}/${componentsKey}/schema-${index}`, valuesKey, componentsKey)) }],
+    kind: 'group', id, fieldId: schema.fieldId, schemaSlotId: schema.slotId, name: schema.name, type: 'fieldGroup', repeatable: schema.repeatable ?? false, ...(schema.repeatabilitySource ? { repeatabilitySource: schema.repeatabilitySource } : {}), deletedOccurrenceIds: [], schema: schema.children ?? [], provenance: null, valuesCollection: { state: 'absent', canMutate: true }, origin: 'taxonomy-placeholder', prototypeSourceId: schema.prototypeSourceId, occurrencePrototypeSourceId: schema.occurrencePrototypeSourceId, verified: false, reviewed: false, structurallyChanged: false,
+    occurrences: isKnownNonRepeating(schema) ? [{ kind: 'occurrence', id: occurrenceId, groupId: id, origin: 'taxonomy-placeholder', provenance: null, componentsCollection: { state: 'absent', canMutate: true }, verified: false, reviewed: false, structurallyChanged: false, children: (schema.children ?? []).map((child, index) => child.kind === 'component' ? missingComponent(child, `${occurrenceId}/${componentsKey}/schema-${index}`) : placeholderGroup(child, `${occurrenceId}/${componentsKey}/schema-${index}`, valuesKey, componentsKey)) }] : [],
   };
 }
 
@@ -929,29 +958,17 @@ function applyMergedSchema(group: CanonicalFieldGroup): void {
         const schema = group.schema.find((node) => node.kind === 'group' && node.slotId === child.schemaSlotId);
       if (schema) {
         child.repeatable = schema.repeatable ?? child.repeatable;
+        child.repeatabilitySource = schema.repeatabilitySource;
         child.schema = schema.children ?? child.schema;
         child.occurrencePrototypeSourceId ??= schema.occurrencePrototypeSourceId;
-        if (!child.repeatable && child.occurrences.length === 0 && child.schema.length > 0 &&
-          (child.isMissing === true || child.valuesCollection?.state === 'null' || child.valuesCollection?.state === 'array')) {
+        if (isKnownNonRepeating(child) && child.occurrences.length === 0 && child.schema.length > 0 &&
+          (child.isMissing === true || child.valuesCollection?.state === 'null' || child.valuesCollection?.state === 'array' || child.valuesCollection?.state === 'malformed')) {
           child.occurrences = [placeholderOccurrence(child, keys.values, keys.components)];
         }
       }
       applyMergedSchema(child);
     }
   }
-}
-
-/** Recomputes derived confirmation flags after schema remediation creates reviewable descendants. */
-function rederiveGroupVerification(group: CanonicalFieldGroup): void {
-  for (const occurrence of group.occurrences) {
-    for (const child of occurrence.children) if (child.kind === 'group') rederiveGroupVerification(child);
-    const reviewable = descendantComponents(occurrence).filter(isReviewableGroupComponent);
-    occurrence.verified = reviewable.length > 0 && reviewable.every((component) => component.verified);
-  }
-  const reviewableOccurrences = group.occurrences.filter((occurrence) =>
-    descendantComponents(occurrence).some(isReviewableGroupComponent)
-  );
-  group.verified = reviewableOccurrences.length > 0 && reviewableOccurrences.every((occurrence) => occurrence.verified);
 }
 
 function normalizeGroup(
@@ -967,9 +984,12 @@ function normalizeGroup(
   const schema = mergeSchema(field, path, documentId, taxonomyNode, warnings, { groupId: id, name: field.fieldName ?? field.fieldId ?? 'group' });
   const values = readArray(field.values, path.concat(valuesKey), warnings, { groupId: id, name: field.fieldName ?? field.fieldId ?? 'group' });
   const valuesCollection = sourceCollection(field as unknown as Record<string, unknown>, 'values');
+  const explicitRepeatability = taxonomyRepeatable(taxonomyNode);
   const group: CanonicalFieldGroup = {
     kind: 'group', id, fieldId: field.fieldId ?? '', isMissing: field.isMissing ?? false, name: field.fieldName ?? field.fieldId ?? '', type: 'fieldGroup',
-    repeatable: taxonomyRepeatable(taxonomyNode) ?? values.length > 1, occurrences: [], deletedOccurrenceIds: [], schema,
+    ...(explicitRepeatability === undefined
+      ? sourceRepeatability(field.values)
+      : { repeatable: explicitRepeatability, repeatabilitySource: 'taxonomy' as const }), occurrences: [], deletedOccurrenceIds: [], schema,
     provenance: sourceProvenance(documentId, path), valuesCollection, origin: 'source', prototypeSourceId: id, occurrencePrototypeSourceId: values.length ? sourceProvenance(documentId, path.concat(valuesKey, 0)).sourceId : undefined, verified: false, reviewed: false, structurallyChanged: false,
   };
   group.occurrences = values.flatMap((value, index) => {
@@ -978,13 +998,12 @@ function normalizeGroup(
     warnings.add({ code: 'malformed-component', message: `Malformed group value for ${group.name}.`, groupId: id, occurrenceId, sourcePath: path.concat(valuesKey, index) });
     return [];
   });
-  if (!group.repeatable && values.length === 0 && group.schema.length > 0 &&
-    (group.isMissing === true || valuesCollection.state === 'null' || valuesCollection.state === 'array')) {
+  if (isKnownNonRepeating(group) && values.length === 0 && group.schema.length > 0 &&
+    (group.isMissing === true || valuesCollection.state === 'null' || valuesCollection.state === 'array' || valuesCollection.state === 'malformed')) {
     group.occurrences = [placeholderOccurrence(group, valuesKey, path.includes('resultsDocument') ? 'components' : 'Components')];
   }
   applyMergedSchema(group);
-  rederiveGroupVerification(group);
-  return group;
+  return deriveGroupConfirmation(group);
 }
 
 function normalizeOccurrence(
@@ -1056,14 +1075,7 @@ function normalizeOccurrence(
     children.push(child);
   }
   missingAtEnd.forEach(appendMissing);
-  const leafs = children
-    .flatMap((child) => child.kind === 'component' ? [child] : child.occurrences.flatMap(descendantComponents))
-    .filter(isReviewableGroupComponent);
-  return { kind: 'occurrence', id, groupId: group.id, origin: 'source', children, provenance: sourceProvenance(documentId, path), componentsCollection: sourceCollection(value as unknown as Record<string, unknown>, 'components'), verified: leafs.length > 0 && leafs.every((child) => child.verified), reviewed: false, structurallyChanged: false };
-}
-
-function descendantComponents(occurrence: CanonicalGroupOccurrence): CanonicalGroupComponent[] {
-  return occurrence.children.flatMap((child) => child.kind === 'component' ? [child] : child.occurrences.flatMap(descendantComponents));
+  return { kind: 'occurrence', id, groupId: group.id, origin: 'source', children, provenance: sourceProvenance(documentId, path), componentsCollection: sourceCollection(value as unknown as Record<string, unknown>, 'components'), verified: false, reviewed: false, structurallyChanged: false };
 }
 
 function normalizeGroupChild(
@@ -1084,14 +1096,25 @@ function normalizeGroupChild(
     return [{ value: normalizedValue, displayValue: source.unformattedValue ?? normalizedValue, confidence: source.confidence ?? -1, verified: source.operatorConfirmed ?? false, bboxes: [] }];
   });
   const primary = values[0];
-  return {
+  const verified = field.operatorConfirmed ?? false;
+  const bboxes = groupBboxes(field.values, { path, ...context }, warnings, pageCount);
+  const component: CanonicalGroupComponent = {
     kind: 'component', id, fieldId: field.fieldId ?? '', name: field.fieldName ?? field.fieldId ?? '', type: groupFieldType(field, taxonomyNode),
     isMissing: field.isMissing ?? values.length === 0, values, value: primary?.value ?? null, displayValue: primary?.displayValue ?? null,
-    confidence: primary?.confidence ?? -1, verified: field.operatorConfirmed ?? false,
-    bboxes: groupBboxes(field.values, { path, ...context }, warnings, pageCount),
+    confidence: primary?.confidence ?? -1, verified, bboxes,
     notes: field.validatorNotes ?? '', provenance: sourceProvenance(documentId, path), primaryValueProvenance, valuesCollection: sourceCollection(field as unknown as Record<string, unknown>, 'values', true), origin: 'source', mutation: 'unchanged',
     prototypeSourceId: id, sourceFieldType: String(field.fieldType ?? ''),
   };
+  component.originalGroupState = {
+    values: values.map((value) => ({ ...value, bboxes: [...value.bboxes] })),
+    value: component.value,
+    displayValue: component.displayValue,
+    confidence: component.confidence,
+    verified,
+    isMissing: component.isMissing,
+    bboxes: [...bboxes],
+  };
+  return component;
 }
 
 /**

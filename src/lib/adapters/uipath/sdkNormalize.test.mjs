@@ -5,9 +5,17 @@ import test from 'node:test';
 import { loadTsModule } from '../../../../scripts/load-ts-module.mjs';
 
 let sdkNormalizeModule;
+let fieldGroupsModule;
+
+function loadFieldGroupsModule() {
+  fieldGroupsModule ??= loadTsModule(new URL('../../fieldGroups.ts', import.meta.url));
+  return fieldGroupsModule;
+}
 
 function loadSdkNormalizeModule() {
-  sdkNormalizeModule ??= loadTsModule(new URL('./sdkNormalize.ts', import.meta.url));
+  sdkNormalizeModule ??= loadTsModule(new URL('./sdkNormalize.ts', import.meta.url), {
+    require: { '@/lib/fieldGroups': loadFieldGroupsModule() },
+  });
   return sdkNormalizeModule;
 }
 
@@ -395,7 +403,9 @@ test('SDK UiPath normalizer warns contextually for invalid pages without droppin
   const deepLeaf = nestedComponents[1].values[0].components[0];
   rootComponents[0].values = [null];
   nestedComponents[0].values[0].reference = 'invalid';
-  deepLeaf.values[0].reference = { tokens: [
+   deepLeaf.values[0].reference = { tokens: [
+    { page: undefined, pageWidth: 100, pageHeight: 100, boxes: [[10, 10, 10, 10]] },
+    { page: null, pageWidth: 100, pageHeight: 100, boxes: [[10, 10, 10, 10]] },
     { page: -1, pageWidth: 100, pageHeight: 100, boxes: [[10, 10, 10, 10]] },
     { page: 0.5, pageWidth: 100, pageHeight: 100, boxes: [[10, 10, 10, 10]] },
     { page: 1, pageWidth: 100, pageHeight: 100, boxes: [[10, 10, 10, 10]] },
@@ -424,7 +434,7 @@ test('SDK UiPath normalizer warns contextually for invalid pages without droppin
   }
   const deepComponent = componentByFieldId(deepOccurrence, 'deep_leaf');
   const invalidPages = document.warnings.filter((warning) => warning.code === 'invalid-coordinate');
-  assert.equal(invalidPages.length, 3);
+  assert.equal(invalidPages.length, 5);
   for (const warning of invalidPages) {
     assert.deepEqual(
       { groupId: warning.groupId, occurrenceId: warning.occurrenceId, componentId: warning.componentId },
@@ -553,7 +563,7 @@ test('SDK UiPath normalizer honors camel and Pascal IsMultiValue taxonomy for em
   }
 });
 
-test('SDK UiPath normalizer projects an absent taxonomy nested group as recursive group placeholders', () => {
+test('SDK UiPath normalizer does not invent an occurrence for an absent taxonomy nested group with unknown repeatability', () => {
   const raw = nestedGroupResult();
   raw.resultsDocument.fields[0].values[0].components = [raw.resultsDocument.fields[0].values[0].components[0]];
   const taxonomy = {
@@ -582,13 +592,8 @@ test('SDK UiPath normalizer projects an absent taxonomy nested group as recursiv
   assert.ok(nested);
   assert.equal(nested.kind, 'group');
   assert.equal(nested.provenance, null);
-  assert.equal(nested.occurrences.length, 1);
-  assert.equal(nested.occurrences[0].origin, 'taxonomy-placeholder');
-  const deep = nested.occurrences[0].children.find((child) => child.fieldId === 'taxonomy_deep');
-  assert.ok(deep);
-  assert.equal(deep.kind, 'group');
-  assert.equal(deep.provenance, null);
-  assert.equal(componentByFieldId(deep.occurrences[0], 'taxonomy_deep_leaf').isMissing, true);
+  assert.equal(nested.repeatabilitySource, undefined);
+  assert.deepEqual(nested.occurrences, []);
 });
 
 test('SDK UiPath normalizer warns for malformed-only leaf Values while retaining valid mixed siblings for review', () => {
@@ -688,6 +693,88 @@ test('SDK UiPath normalizer rederives confirmation after schema reconciliation a
   assert.equal(componentByFieldId(group.occurrences[0], 'learned').isMissing, true);
   assert.equal(group.occurrences[0].verified, false);
   assert.equal(group.verified, false);
+});
+
+test('SDK UiPath normalizer excludes a placeholder beneath malformed ancestors from rederived confirmation', () => {
+  const raw = {
+    documentId: 'route-aware-confirmation',
+    resultsDocument: { fields: [{
+      fieldId: 'root', fieldType: 'FieldGroup', values: [{ components: [
+        { fieldId: 'valid', fieldType: 'Text', operatorConfirmed: true, values: [{ value: 'one', operatorConfirmed: true }] },
+        { fieldId: 'blocked', fieldType: 'FieldGroup', values: [{ components: { retain: 'malformed' } }] },
+      ] }],
+    }] },
+  };
+  const taxonomy = { DocumentTypes: [{ Fields: [{
+    FieldId: 'root', FieldType: 'FieldGroup', Components: [
+      { FieldId: 'valid', FieldType: 'Text' },
+      { FieldId: 'blocked', FieldType: 'FieldGroup', Components: [{ FieldId: 'placeholder', FieldType: 'Text' }] },
+    ],
+  }] }] };
+
+  const root = normalizeRaw(raw, { taxonomy }).fieldGroups[0];
+  const blocked = root.occurrences[0].children.find((child) => child.fieldId === 'blocked');
+
+  assert.equal(root.verified, true);
+  assert.equal(blocked.occurrences[0].verified, false);
+  assert.equal(blocked.verified, false);
+  assert.equal(componentByFieldId(blocked.occurrences[0], 'placeholder').isMissing, true);
+});
+
+test('SDK UiPath normalizer creates blocked malformed-value placeholders only for known non-repeating cardinality', () => {
+  const raw = {
+    documentId: 'malformed-group-values',
+    resultsDocument: { fields: [
+      { fieldId: 'top_false', fieldType: 'FieldGroup', values: { retain: 'malformed' } },
+      { fieldId: 'top_true', fieldType: 'FieldGroup', values: { retain: 'malformed' } },
+      { fieldId: 'top_unknown', fieldType: 'FieldGroup', values: { retain: 'malformed' } },
+      { fieldId: 'root', fieldType: 'FieldGroup', values: [{ components: [
+        { fieldId: 'nested_false', fieldType: 'FieldGroup', values: { retain: 'malformed' } },
+        { fieldId: 'nested_true', fieldType: 'FieldGroup', values: { retain: 'malformed' } },
+        { fieldId: 'nested_unknown', fieldType: 'FieldGroup', values: { retain: 'malformed' } },
+      ] }] },
+    ] },
+  };
+  const taxonomy = { DocumentTypes: [{ Fields: [
+    { FieldId: 'top_false', FieldType: 'FieldGroup', Repeatable: false, Components: [{ FieldId: 'top_false_leaf', FieldType: 'Text' }] },
+    { FieldId: 'top_true', FieldType: 'FieldGroup', Repeatable: true, Components: [{ FieldId: 'top_true_leaf', FieldType: 'Text' }] },
+    { FieldId: 'top_unknown', FieldType: 'FieldGroup', Components: [{ FieldId: 'top_unknown_leaf', FieldType: 'Text' }] },
+    { FieldId: 'root', FieldType: 'FieldGroup', Components: [
+      { FieldId: 'nested_false', FieldType: 'FieldGroup', Repeatable: false, Components: [{ FieldId: 'nested_false_leaf', FieldType: 'Text' }] },
+      { FieldId: 'nested_true', FieldType: 'FieldGroup', Repeatable: true, Components: [{ FieldId: 'nested_true_leaf', FieldType: 'Text' }] },
+      { FieldId: 'nested_unknown', FieldType: 'FieldGroup', Components: [{ FieldId: 'nested_unknown_leaf', FieldType: 'Text' }] },
+    ] },
+  ] }] };
+  const document = normalizeRaw(raw, { taxonomy });
+  const topFalse = document.fieldGroups.find((group) => group.fieldId === 'top_false');
+  const topTrue = document.fieldGroups.find((group) => group.fieldId === 'top_true');
+  const topUnknown = document.fieldGroups.find((group) => group.fieldId === 'top_unknown');
+  const root = document.fieldGroups.find((group) => group.fieldId === 'root');
+  const nestedFalse = root.occurrences[0].children.find((child) => child.fieldId === 'nested_false');
+  const nestedTrue = root.occurrences[0].children.find((child) => child.fieldId === 'nested_true');
+  const nestedUnknown = root.occurrences[0].children.find((child) => child.fieldId === 'nested_unknown');
+  const topLeaf = componentByFieldId(topFalse.occurrences[0], 'top_false_leaf');
+  const nestedLeaf = componentByFieldId(nestedFalse.occurrences[0], 'nested_false_leaf');
+  const { canMutateGroupComponent } = loadFieldGroupsModule();
+
+  assert.equal(root.repeatabilitySource, 'source');
+  assert.equal(topFalse.repeatabilitySource, 'taxonomy');
+  assert.equal(nestedFalse.repeatabilitySource, 'taxonomy');
+  assert.equal(topFalse.valuesCollection.canMutate, false);
+  assert.equal(nestedFalse.valuesCollection.canMutate, false);
+  assert.equal(topLeaf.isMissing, true);
+  assert.equal(nestedLeaf.isMissing, true);
+  assert.equal(canMutateGroupComponent(document, nestedLeaf.id), false);
+  for (const group of [topTrue, nestedTrue]) {
+    assert.equal(group.repeatabilitySource, 'taxonomy');
+    assert.deepEqual(group.occurrences, []);
+  }
+  for (const group of [topUnknown, nestedUnknown]) {
+    assert.equal(group.repeatabilitySource, undefined);
+    assert.deepEqual(group.occurrences, []);
+  }
+  assert.ok(document.warnings.some((warning) => warning.groupId === topFalse.id));
+  assert.ok(document.warnings.some((warning) => warning.groupId === nestedFalse.id));
 });
 
 test('SDK UiPath normalizer retains duplicate sibling schema slots and applies both to added occurrences', () => {
