@@ -70,6 +70,43 @@ function createStoreHarness(reviewPreferenceOverrides = {}, { readOnly = false }
         },
       },
       '@/lib/fieldGroups': fieldGroups,
+      '@/lib/indexing/state': {
+        addManualIndexEntry(indexing, parent, child) {
+          return {
+            ...indexing,
+            entries: [...indexing.entries, { id: `${parent}-${child ?? ''}`, code: child ? `${parent} > ${child}` : parent, verified: true, source: 'manual' }],
+          };
+        },
+        confirmIndexEntries(indexing) {
+          return { ...indexing, entries: indexing.entries.map((entry) => ({ ...entry, verified: true })) };
+        },
+        emptyIndexingState() {
+          return { entries: [], warnings: [] };
+        },
+        ensureIndexingState(indexing) {
+          return indexing ?? { entries: [], warnings: [] };
+        },
+        indexWarningCount(indexing) {
+          return (indexing?.warnings?.length ?? 0) + (indexing?.entries?.filter((entry) => entry.warning).length ?? 0);
+        },
+        parsePredictedIndexCodes(input) {
+          return Array.isArray(input)
+            ? { entries: input.filter((item) => typeof item === 'string').map((code, index) => ({ id: `index-${index}`, code, verified: false, source: 'predicted' })), warnings: [] }
+            : { entries: [], warnings: input === undefined ? [] : ['bad input'] };
+        },
+        removeIndexEntry(indexing, entryId) {
+          return { ...indexing, entries: indexing.entries.filter((entry) => entry.id !== entryId) };
+        },
+        sortedFinalIndexCodes(indexing) {
+          return [...new Set((indexing?.entries ?? []).map((entry) => entry.code))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+        },
+        sortIndexEntriesForUi(entries) {
+          return [...entries].sort((a, b) => (a.verified === b.verified ? a.code.localeCompare(b.code) : a.verified ? -1 : 1));
+        },
+        verifyIndexEntry(indexing, entryId) {
+          return { ...indexing, entries: indexing.entries.map((entry) => entry.id === entryId ? { ...entry, verified: true } : entry) };
+        },
+      },
     },
   });
 
@@ -178,6 +215,18 @@ function groupDocument() {
   return document;
 }
 
+test('spatial queue ordering applies to reviewable table-cell targets', () => {
+  const source = readFileSync(new URL('./useDocumentStore.ts', import.meta.url), 'utf8');
+
+  assert.match(source, /interface OrderedTableCellTarget/);
+  assert.match(source, /function tableCellOrder\(document: CanonicalDocument\): OrderedTableCellTarget\[\]/);
+  assert.match(source, /function spatialTableCellOrder\(document: CanonicalDocument\): OrderedTableCellTarget\[\]/);
+  assert.match(source, /isReviewableTableCell\(document, table\.id, colIndex\)/);
+  assert.match(source, /const orderedCells = spatialOrder \? spatialTableCellOrder\(document\) : tableCellOrder\(document\);/);
+  assert.match(source, /orderedCells\.forEach\(\(\{ tableId, rowIndex, colIndex, cell \}, index\) =>/);
+  assert.match(source, /order: ruleCount \+ indexEntries\.length \+ orderedFields\.length \+ allGroupTargets\.length \+ index/);
+});
+
 function groupState(store) {
   return store.getState().document.fieldGroups[0];
 }
@@ -192,6 +241,15 @@ function testGroup(id, occurrences) {
     deletedOccurrenceIds: [], verified: false, schema: [], provenance: null, occurrences,
   };
 }
+
+test('active table-cell order uses the same spatial ordering as the queue', () => {
+  const source = readFileSync(new URL('./useDocumentStore.ts', import.meta.url), 'utf8');
+
+  assert.match(source, /function activeTargetOrder\(/);
+  assert.match(source, /const activeTarget = reviewTargetCatalog\(document, spatialOrder\)\.find/);
+  assert.match(source, /target\.kind === 'cell' && activeCell !== null/);
+  assert.match(source, /return activeTarget\?\.order \?\? null;/);
+});
 
 test('business rule cell target navigation respects spatial queue order', () => {
   const source = readFileSync(new URL('./useDocumentStore.ts', import.meta.url), 'utf8');
@@ -244,6 +302,27 @@ test('spatial field queue puts valued unreferenced fields before missing fields'
   useDocumentStore.getState().advanceToNextReviewTarget();
 
   assert.equal(useDocumentStore.getState().activeFieldId, 'missing-field');
+});
+
+test('verifying an index entry advances in its original review queue order', () => {
+  const useDocumentStore = createStoreHarness();
+  const document = sampleDocument();
+  document.fields[0].verified = false;
+  document.indexing = {
+    entries: [
+      { id: 'index-alpha', code: 'Alpha', verified: false, source: 'predicted' },
+      { id: 'index-zulu', code: 'Zulu', verified: false, source: 'predicted' },
+    ],
+    warnings: [],
+  };
+  useDocumentStore.getState().loadCanonicalDocument(document);
+  useDocumentStore.getState().setActiveIndexEntry('index-zulu');
+
+  useDocumentStore.getState().verifyIndexEntry('index-zulu');
+  useDocumentStore.getState().advanceToNextReviewTarget();
+
+  assert.equal(useDocumentStore.getState().activeFieldId, 'invoice-number');
+  assert.equal(useDocumentStore.getState().activeIndexEntryId, null);
 });
 
 test('document mutations are blocked when a UiPath action is read-only', () => {
@@ -371,9 +450,37 @@ test('applying token selection with no active target does not mutate the documen
   assert.deepEqual(plain(useDocumentStore.getState().tokenSelection.tokenIds), ['token-1']);
 });
 
-test('nested opening stores each entered frame return target and Back restores it', () => {
+test('validated output includes clean index codes and index summary counts', () => {
+  const useDocumentStore = createStoreHarness();
+  const document = {
+    ...sampleDocument(),
+    indexing: {
+      warnings: ['ignored invalid input'],
+      entries: [
+        { id: 'idx-1', code: 'Replacement', verified: true, source: 'manual' },
+        { id: 'idx-2', code: 'FullSurrender > ACH Surrenders', verified: false, source: 'predicted', warning: 'Not in catalog' },
+      ],
+    },
+  };
+
+  useDocumentStore.getState().loadCanonicalDocument(document);
+
+  const output = JSON.parse(useDocumentStore.getState().buildValidatedOutput());
+
+  assert.deepEqual(output.indexCodes, ['FullSurrender > ACH Surrenders', 'Replacement']);
+  assert.equal(output.summary.totalIndexCodes, 2);
+  assert.equal(output.summary.verifiedIndexCodes, 1);
+  assert.equal(output.summary.unverifiedIndexCodes, 1);
+  assert.equal(output.summary.indexCodeWarnings, 2);
+});
+
+test('nested opening stores each entered frame return target, and index selection commits drafts without focusing', () => {
   const useDocumentStore = createStoreHarness();
   const document = groupDocument();
+  document.indexing = {
+    entries: [{ id: 'index-1', code: 'Replacement', verified: false, source: 'predicted' }],
+    warnings: [],
+  };
   const nestedLeaf = groupLeaf('nested-component', 'nested');
   const deepGroup = {
     kind: 'group', id: 'deep-group', fieldId: 'deep', name: 'Deep', type: 'fieldGroup', repeatable: false,
@@ -423,6 +530,18 @@ test('nested opening stores each entered frame return target and Back restores i
   ]);
   useDocumentStore.getState().exitGroupContext();
   assert.equal(useDocumentStore.getState().activeGroupComponentId, 'component-a');
+
+  useDocumentStore.getState().setGroupComponentDraft('component-a', 'draft value');
+  const { currentPage, focusRequestId } = useDocumentStore.getState();
+  useDocumentStore.getState().setActiveIndexEntry('index-1');
+
+  assert.equal(groupState(useDocumentStore).occurrences[0].children[0].value, 'draft value');
+  assert.deepEqual(plain(useDocumentStore.getState().groupComponentDrafts), {});
+  assert.equal(useDocumentStore.getState().activeIndexEntryId, 'index-1');
+  assert.equal(useDocumentStore.getState().activeGroupComponentId, null);
+  assert.deepEqual(plain(useDocumentStore.getState().groupContext), []);
+  assert.equal(useDocumentStore.getState().currentPage, currentPage);
+  assert.equal(useDocumentStore.getState().focusRequestId, focusRequestId);
 });
 
 test('group actions edit only the selected repeated duplicate-ID child and derive confirmation', () => {

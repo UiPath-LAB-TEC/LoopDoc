@@ -162,3 +162,9 @@ test('existing scalar, table, link, missing, undo, and page shortcuts remain rou
   ]);
   cell.dispose();
 });
+
+test('keyboard shortcuts do not treat Ctrl or Cmd Enter as review verification', () => {
+  const source = readFileSync(new URL('./useKeyboardShortcuts.ts', import.meta.url), 'utf8');
+
+  assert.match(source, /case 'Enter':\s*if \(e\.metaKey \|\| e\.ctrlKey\) return;/);
+});

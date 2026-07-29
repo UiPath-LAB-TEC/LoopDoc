@@ -18,6 +18,7 @@ import FieldItem from './FieldItem';
 import BusinessRulesPanel from './BusinessRulesPanel';
 import FieldGroupList from './FieldGroupList';
 import FieldGroupEditor from './FieldGroupEditor';
+import IndexingPanel from './IndexingPanel';
 
 const FIELD_PANEL_MIN_HEIGHT = 220;
 const BUSINESS_RULES_PANEL_MIN_HEIGHT = 160;
@@ -308,6 +309,8 @@ export default function ExtractionPanel() {
           className="flex min-h-0 flex-1 flex-col"
           style={{ minHeight: `${FIELD_PANEL_MIN_HEIGHT}px` }}
         >
+          <IndexingPanel />
+
           <div className="border-b border-[color:var(--workspace-border)] px-[var(--workspace-panel-px)] py-[calc(var(--workspace-panel-py)-3px)]">
             <span className="text-[10px] uppercase tracking-[0.12em] text-[var(--workspace-text-muted)]">Fields</span>
           </div>

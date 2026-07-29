@@ -49,6 +49,13 @@ function objectRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
+function localPayloadIndexCodes(payload: unknown): unknown {
+  const payloadRecord = objectRecord(payload);
+  const dataRecord = objectRecord(payloadRecord.data);
+
+  return dataRecord.indexCodes ?? payloadRecord.indexCodes;
+}
+
 function isLoopbackHost(hostname: string): boolean {
   return ['localhost', '127.0.0.1', '::1', '[::1]'].includes(hostname);
 }
@@ -223,7 +230,10 @@ export async function installLocalActionEmulator(): Promise<boolean> {
   );
 
   const rawTask = {
-    data: { contentValidationData },
+    data: {
+      contentValidationData,
+      indexCodes: localPayloadIndexCodes(payload),
+    },
     isReadOnly: false,
     localPayload: payload,
   };

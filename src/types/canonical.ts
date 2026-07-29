@@ -416,6 +416,24 @@ export interface BusinessRuleTableContribution {
   message?: string;
 }
 
+/** Provenance for a selected document-level index entry. */
+export type IndexEntrySource = 'predicted' | 'manual';
+
+/** A single selected document-level indexing code and its review state. */
+export interface CanonicalIndexEntry {
+  id: string;
+  code: string;
+  verified: boolean;
+  source: IndexEntrySource;
+  warning?: string;
+}
+
+/** Document-level indexing review state. */
+export interface CanonicalIndexingState {
+  entries: CanonicalIndexEntry[];
+  warnings: string[];
+}
+
 export interface CanonicalDocument {
   documentId: string;
   documentType: string;
@@ -429,4 +447,6 @@ export interface CanonicalDocument {
   warnings?: ProjectionWarning[];
   reviewProfile?: DocumentReviewProfile;
   businessRules?: BusinessRuleResult[];
+  /** Document-level indexing values validated separately from DU extraction. */
+  indexing?: CanonicalIndexingState;
 }

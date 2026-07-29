@@ -4,7 +4,7 @@ import test from 'node:test';
 import React from 'react';
 
 import { loadTsModule } from '../../../scripts/load-ts-module.mjs';
-import { fireEvent, renderReact, textContent } from '../../test/renderReact.mjs';
+import { act, fireEvent, renderReact, textContent } from '../../test/renderReact.mjs';
 import { createPanelHarness, normalizedFieldGroupFixture } from './fieldGroupRenderHarness.mjs';
 
 function normalizedProductionFieldGroupFixture() {
@@ -43,14 +43,45 @@ test('panel needs-review mode hides high-confidence group leaves while show-all 
   store.getState().loadCanonicalDocument(normalizedFieldGroupFixture());
   store.getState().openGroupOccurrence('documents', 'document-one');
   const view = renderReact(React.createElement(ExtractionPanel));
+  const reviewTextboxes = () => view.getAllByRole('textbox').filter((node) => node.props.id);
 
   try {
-    assert.equal(view.getAllByRole('textbox').length, 2);
+    assert.equal(reviewTextboxes().length, 2);
     fireEvent(view.getByRole('button', { name: 'Show only needs-review' }), 'onClick');
     assert.equal(store.getState().showOnlyLowConfidence, true);
-    assert.equal(view.getAllByRole('textbox').length, 1);
+    assert.equal(reviewTextboxes().length, 1);
     fireEvent(view.getByRole('button', { name: 'Show all fields' }), 'onClick');
-    assert.equal(view.getAllByRole('textbox').length, 2);
+    assert.equal(reviewTextboxes().length, 2);
+  } finally {
+    view.unmount();
+  }
+});
+
+test('active index entry scrolls its row into view and focuses it', () => {
+  const { IndexingPanel, store } = createPanelHarness();
+  const document = normalizedFieldGroupFixture();
+  document.indexing = {
+    entries: [
+      { id: 'index-a', code: 'Alpha', verified: false, source: 'predicted' },
+      { id: 'index-b', code: 'Beta', verified: false, source: 'predicted' },
+    ],
+    warnings: [],
+  };
+  store.getState().loadCanonicalDocument(document);
+  const rowCalls = [];
+  const view = renderReact(React.createElement(IndexingPanel), {
+    createNodeMock() {
+      return {
+        focus() { rowCalls.push('focus'); },
+        scrollIntoView() { rowCalls.push('scroll'); },
+      };
+    },
+  });
+
+  try {
+    rowCalls.length = 0;
+    act(() => store.getState().setActiveIndexEntry('index-b'));
+    assert.deepEqual(rowCalls, ['scroll', 'focus']);
   } finally {
     view.unmount();
   }

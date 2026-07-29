@@ -86,22 +86,41 @@ test('projection and OCR warnings announce separately without disabling Submit a
   assert.equal(view.getByRole('button', { name: 'Submit review' }).props.disabled, false);
   assert.match(JSON.stringify(view.toJSON()), /Reviewing 1 of 1/);
   fireEvent(view.getByRole('button', { name: 'Submit review' }), 'onClick');
-  assert.match(textContent(view.getByRole('dialog')), /1 unconfirmed value/);
+  assert.match(textContent(view.getByRole('dialog')), /1 unconfirmed item/);
 
   useDocumentStore.getState().verifyGroupComponent('group-leaf');
   assert.match(JSON.stringify(view.toJSON()), /All items reviewed/);
   assert.match(JSON.stringify(view.toJSON()), /100%/);
 });
 
-test('review page can place the validation pane on either side of the document', () => {
+test('review submit asks before auto-confirming unvalidated review items', () => {
   const source = readFileSync(new URL('./page.tsx', import.meta.url), 'utf8');
 
-  assert.match(source, /const validationPaneSide = useReviewPreferencesStore\(\(s\) => s\.validationPaneSide\);/);
-  assert.match(source, /const validationPaneOnLeft = validationPaneSide === 'left';/);
-  assert.match(source, /const mainSplit = validationPaneOnLeft \? 1 - viewerFieldsSplit : viewerFieldsSplit;/);
-  assert.match(source, /setViewerFieldsSplit\(validationPaneOnLeft \? 1 - nextSplit : nextSplit\);/);
-  assert.match(source, /left=\{validationPaneOnLeft \? <ExtractionPanel \/> : <DocumentViewer \/>\}/);
-  assert.match(source, /right=\{validationPaneOnLeft \? <DocumentViewer \/> : <ExtractionPanel \/>\}/);
-  assert.match(source, /minLeft=\{validationPaneOnLeft \? 280 : 300\}/);
-  assert.match(source, /minRight=\{validationPaneOnLeft \? 300 : 280\}/);
+  assert.match(source, /const confirmUnverifiedReviewTargets = useDocumentStore\(\(s\) => s\.confirmUnverifiedReviewTargets\);/);
+  assert.match(source, /const \[showAutoConfirmSubmit, setShowAutoConfirmSubmit\] = useState\(false\);/);
+  assert.match(source, /unconfirmedSubmitCount: unconfirmedIndexCount \+ unconfirmedFieldCount \+ groupComponents\.filter\(\(component\) => !component\.verified\)\.length \+ unconfirmedCellCount,/);
+  assert.match(source, /const currentUnconfirmedSubmitCount = currentDocument\s*\? \(currentDocument\.indexing\?\.entries \?\? \[\]\)\.filter\(\(entry\) => !entry\.verified\)\.length \+/);
+  assert.match(source, /if \(!skipUnconfirmedGuard && currentUnconfirmedSubmitCount > 0\) \{\s*setShowAutoConfirmSubmit\(true\);\s*return;\s*\}/);
+  assert.match(source, /confirmUnverifiedReviewTargets\(\);\s*setShowAutoConfirmSubmit\(false\);\s*await submitReview\(\{ skipUnconfirmedGuard: true \}\);/);
+  assert.match(source, /Do you want to auto-confirm items that aren't validated\?/);
+});
+
+test('review topbar keeps a timer visible for UiPath reviews', () => {
+  const source = readFileSync(new URL('./page.tsx', import.meta.url), 'utf8');
+
+  assert.match(source, /const uiPathReviewStartedAt = useUiPathValidationStore\(\(s\) => s\.reviewStartedAt\);/);
+  assert.match(source, /const \[uiPathActiveSeconds, setUiPathActiveSeconds\] = useState\(0\);/);
+  assert.match(source, /window\.setInterval\(updateUiPathTimer, 1000\);/);
+  assert.match(source, /const showReviewTimer = Boolean\(activeTask \|\| \(isUiPathMode && uiPathReviewStartedAt !== null\)\);/);
+  assert.match(source, /\{showReviewTimer && \(/);
+});
+
+test('review page applies Apollo theme classes from the color mode preference', () => {
+  const source = readFileSync(new URL('./page.tsx', import.meta.url), 'utf8');
+
+  assert.match(source, /review-shell apollo-design \$\{colorMode\}/);
+  assert.doesNotMatch(source, /data-font-pairing/);
+  assert.doesNotMatch(source, /data-accent/);
+  assert.doesNotMatch(source, /const fontPairing = useReviewPreferencesStore/);
+  assert.doesNotMatch(source, /const accent = useReviewPreferencesStore/);
 });
