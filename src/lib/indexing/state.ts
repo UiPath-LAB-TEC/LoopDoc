@@ -32,9 +32,12 @@ export function emptyIndexingState(): CanonicalIndexingState {
   return { entries: [], warnings: [] };
 }
 
-/** Parses upstream predicted index codes into review state. */
-export function parsePredictedIndexCodes(input: unknown): CanonicalIndexingState {
-  if (input === undefined) return emptyIndexingState();
+/**
+ * Parses upstream predicted index codes into enabled review state, or returns
+ * undefined when indexing is disabled at the public input boundary.
+ */
+export function parsePredictedIndexCodes(input: unknown): CanonicalIndexingState | undefined {
+  if (input === undefined || input === null) return undefined;
 
   if (!Array.isArray(input)) {
     return { entries: [], warnings: ['indexCodes must be a string array.'] };

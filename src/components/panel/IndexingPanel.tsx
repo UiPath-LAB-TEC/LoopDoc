@@ -35,8 +35,11 @@ export default function IndexingPanel() {
   const activeRowRef = useRef<HTMLDivElement>(null);
   const readOnly = isUiPathReadOnly();
 
-  const indexing = document?.indexing ?? { entries: [], warnings: [] };
-  const entries = useMemo(() => sortIndexEntriesForUi(indexing.entries), [indexing.entries]);
+  const indexing = document?.indexing;
+  const entries = useMemo(
+    () => sortIndexEntriesForUi(indexing?.entries ?? []),
+    [indexing?.entries]
+  );
   const unverifiedCount = entries.filter((entry) => !entry.verified).length;
   const parent = matchingOption(parentInput, INDEX_PARENT_CODES);
   const childOptions = parent ? childrenForParent(parent) : [];
@@ -46,7 +49,7 @@ export default function IndexingPanel() {
   const child = matchingOption(childInput, childOptions);
   const candidateCode = childInput.trim() ? `${parent} > ${child}` : parent;
   const canAdd = Boolean(parent && matchCatalogCode(candidateCode)) && !readOnly;
-  const warningCount = indexing.warnings.length + entries.filter((entry) => entry.warning).length;
+  const warningCount = (indexing?.warnings.length ?? 0) + entries.filter((entry) => entry.warning).length;
 
   useEffect(() => {
     setHighlightedIndex(0);
@@ -107,7 +110,7 @@ export default function IndexingPanel() {
     }
   }
 
-  if (!document) return null;
+  if (!document || indexing === undefined) return null;
 
   return (
     <section className="border-b border-[color:var(--workspace-border)] bg-[var(--workspace-panel)]">

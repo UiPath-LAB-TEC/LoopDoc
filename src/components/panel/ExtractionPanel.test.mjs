@@ -87,6 +87,75 @@ test('active index entry scrolls its row into view and focuses it', () => {
   }
 });
 
+test('disabled editable and read-only panels omit indexing while enabled-empty indexing retains its controls', () => {
+  const editable = createPanelHarness();
+  editable.store.getState().loadCanonicalDocument(normalizedFieldGroupFixture());
+  const editableView = renderReact(React.createElement(editable.ExtractionPanel));
+
+  try {
+    assert.equal(textContent(editableView.root).includes('Indexing'), false);
+    assert.equal(editableView.queryByRole('button', { name: /Add index code/ }), null);
+    assert.equal(editableView.getAllByRole('textbox').length, 1);
+    editable.store.getState().loadCanonicalDocument(normalizedFieldGroupFixture(), undefined, { indexCodes: [] });
+    editableView.update(React.createElement(editable.ExtractionPanel));
+    assert.match(textContent(editableView.root), /Indexing/);
+    assert.ok(editableView.getByRole('button', { name: /Add index code/ }));
+    assert.equal(editableView.getAllByRole('textbox').length, 3);
+    assert.match(textContent(editableView.root), /0 selected/);
+  } finally {
+    editableView.unmount();
+  }
+
+  const readOnly = createPanelHarness({}, { readOnly: true });
+  readOnly.store.getState().loadCanonicalDocument(normalizedFieldGroupFixture());
+  const readOnlyView = renderReact(React.createElement(readOnly.ExtractionPanel));
+  try {
+    assert.equal(textContent(readOnlyView.root).includes('Indexing'), false);
+    assert.equal(readOnlyView.queryByRole('button', { name: /Add index code/ }), null);
+    assert.equal(readOnlyView.getAllByRole('textbox').length, 1);
+  } finally {
+    readOnlyView.unmount();
+  }
+});
+
+test('enabled read-only indexing retains existing entries and warnings with mutation controls disabled', () => {
+  const { ExtractionPanel, store } = createPanelHarness({}, { readOnly: true });
+  const document = normalizedFieldGroupFixture();
+  document.indexing = {
+    entries: [{ id: 'index-a', code: 'Alpha', verified: false, source: 'predicted', warning: 'Catalog review required' }],
+    warnings: [],
+  };
+  store.getState().loadCanonicalDocument(document);
+  const view = renderReact(React.createElement(ExtractionPanel));
+
+  try {
+    assert.match(textContent(view.root), /Indexing/);
+    assert.match(textContent(view.root), /Alpha/);
+    assert.match(textContent(view.root), /Needs validation/);
+    assert.match(textContent(view.root), /Catalog review required/);
+    assert.match(textContent(view.root), /1 warning/);
+    assert.equal(view.getByRole('button', { name: /Add index code/ }).props.disabled, true);
+    assert.equal(view.getByRole('button', { name: 'Verify index code' }).props.disabled, true);
+    assert.equal(view.getByRole('button', { name: 'Remove index code' }).props.disabled, true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test('enabled malformed indexing input keeps its warning visible', () => {
+  const { ExtractionPanel, store } = createPanelHarness();
+  store.getState().loadCanonicalDocument(normalizedFieldGroupFixture(), undefined, { indexCodes: 'invalid' });
+  const view = renderReact(React.createElement(ExtractionPanel));
+
+  try {
+    assert.match(textContent(view.root), /Indexing/);
+    assert.match(textContent(view.root), /1 warning/);
+    assert.match(textContent(view.root), /indexCodes must be a string array/);
+  } finally {
+    view.unmount();
+  }
+});
+
 test('panel hides empty filtered group sections but retains an actionable empty repeatable group', () => {
   const { ExtractionPanel, store } = createPanelHarness();
   const document = normalizedFieldGroupFixture();

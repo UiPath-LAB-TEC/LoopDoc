@@ -3,11 +3,19 @@ import test from 'node:test';
 
 import { loadTsModule } from '../../scripts/load-ts-module.mjs';
 
+const indexCatalog = loadTsModule(new URL('../lib/indexing/catalog.ts', import.meta.url));
+const indexingState = loadTsModule(new URL('../lib/indexing/state.ts', import.meta.url), {
+  require: { './catalog': indexCatalog },
+});
+
 function plain(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
-function createStoreHarness(reviewPreferenceOverrides = {}, { readOnly = false } = {}) {
+function createStoreHarness(
+  reviewPreferenceOverrides = {},
+  { readOnly = false, detectAndNormalize = () => ({ document: sampleDocument() }) } = {}
+) {
   const fieldGroups = loadTsModule(new URL('../lib/fieldGroups.ts', import.meta.url), {
     globals: { crypto: globalThis.crypto },
   });
@@ -35,8 +43,8 @@ function createStoreHarness(reviewPreferenceOverrides = {}, { readOnly = false }
         },
       },
       '@/lib/adapters/registry': {
-        detectAndNormalize() {
-          throw new Error('not needed for this test');
+        detectAndNormalize(raw) {
+          return detectAndNormalize(raw);
         },
       },
       '@/lib/tableColumnPreferences': {
@@ -69,43 +77,7 @@ function createStoreHarness(reviewPreferenceOverrides = {}, { readOnly = false }
         },
       },
       '@/lib/fieldGroups': fieldGroups,
-      '@/lib/indexing/state': {
-        addManualIndexEntry(indexing, parent, child) {
-          return {
-            ...indexing,
-            entries: [...indexing.entries, { id: `${parent}-${child ?? ''}`, code: child ? `${parent} > ${child}` : parent, verified: true, source: 'manual' }],
-          };
-        },
-        confirmIndexEntries(indexing) {
-          return { ...indexing, entries: indexing.entries.map((entry) => ({ ...entry, verified: true })) };
-        },
-        emptyIndexingState() {
-          return { entries: [], warnings: [] };
-        },
-        ensureIndexingState(indexing) {
-          return indexing ?? { entries: [], warnings: [] };
-        },
-        indexWarningCount(indexing) {
-          return (indexing?.warnings?.length ?? 0) + (indexing?.entries?.filter((entry) => entry.warning).length ?? 0);
-        },
-        parsePredictedIndexCodes(input) {
-          return Array.isArray(input)
-            ? { entries: input.filter((item) => typeof item === 'string').map((code, index) => ({ id: `index-${index}`, code, verified: false, source: 'predicted' })), warnings: [] }
-            : { entries: [], warnings: input === undefined ? [] : ['bad input'] };
-        },
-        removeIndexEntry(indexing, entryId) {
-          return { ...indexing, entries: indexing.entries.filter((entry) => entry.id !== entryId) };
-        },
-        sortedFinalIndexCodes(indexing) {
-          return [...new Set((indexing?.entries ?? []).map((entry) => entry.code))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-        },
-        sortIndexEntriesForUi(entries) {
-          return [...entries].sort((a, b) => (a.verified === b.verified ? a.code.localeCompare(b.code) : a.verified ? -1 : 1));
-        },
-        verifyIndexEntry(indexing, entryId) {
-          return { ...indexing, entries: indexing.entries.map((entry) => entry.id === entryId ? { ...entry, verified: true } : entry) };
-        },
-      },
+      '@/lib/indexing/state': indexingState,
     },
   });
 
@@ -395,7 +367,7 @@ test('applying token selection with no active target does not mutate the documen
   assert.deepEqual(plain(useDocumentStore.getState().tokenSelection.tokenIds), ['token-1']);
 });
 
-test('validated output includes clean index codes and index summary counts', () => {
+test('enabled populated indexing output includes clean index codes and index summary counts', () => {
   const useDocumentStore = createStoreHarness();
   const document = {
     ...sampleDocument(),
@@ -417,6 +389,81 @@ test('validated output includes clean index codes and index summary counts', () 
   assert.equal(output.summary.verifiedIndexCodes, 1);
   assert.equal(output.summary.unverifiedIndexCodes, 1);
   assert.equal(output.summary.indexCodeWarnings, 2);
+});
+
+test('loadJson honors raw top-level lowercase indexCodes disablement and enabled states', () => {
+  for (const [raw, enabled] of [
+    [{}, false],
+    [{ indexCodes: null }, false],
+    [{ indexCodes: [] }, true],
+    [{ indexCodes: 'malformed' }, true],
+  ]) {
+    const useDocumentStore = createStoreHarness();
+
+    useDocumentStore.getState().loadJson(raw);
+
+    const { document } = useDocumentStore.getState();
+    assert.equal(Object.hasOwn(document, 'indexing'), enabled);
+    if (enabled) {
+      assert.deepEqual(plain(document.indexing.entries), []);
+    }
+    if (raw.indexCodes === 'malformed') {
+      assert.deepEqual(plain(document.indexing.warnings), ['indexCodes must be a string array.']);
+    }
+  }
+});
+
+test('disabled indexing has no review state or side effects and emits null without indexing summary fields', () => {
+  for (const options of [undefined, { indexCodes: null }]) {
+    const useDocumentStore = createStoreHarness();
+    const document = sampleDocument();
+    document.fields[0].verified = false;
+    useDocumentStore.getState().loadCanonicalDocument(document, undefined, options);
+
+    assert.equal(useDocumentStore.getState().document.indexing, undefined);
+    assert.equal(Object.hasOwn(useDocumentStore.getState().document, 'indexing'), false);
+    assert.equal(useDocumentStore.getState().activeFieldId, 'invoice-number');
+    assert.equal(useDocumentStore.getState().activeIndexEntryId, null);
+
+    useDocumentStore.getState().setActiveIndexEntry('disabled-index');
+    useDocumentStore.getState().verifyIndexEntry('disabled-index');
+    useDocumentStore.getState().removeIndexEntry('disabled-index');
+    useDocumentStore.getState().addIndexEntry('Replacement');
+    useDocumentStore.getState().confirmUnverifiedIndexEntries();
+    useDocumentStore.getState().confirmUnverifiedReviewTargets();
+
+    const { document: current } = useDocumentStore.getState();
+    assert.equal(current.indexing, undefined);
+    assert.equal(useDocumentStore.getState().activeIndexEntryId, null);
+    assert.equal(current.fields[0].verified, true);
+
+    const output = JSON.parse(useDocumentStore.getState().buildValidatedOutput());
+    assert.equal(output.indexCodes, null);
+    for (const key of ['totalIndexCodes', 'verifiedIndexCodes', 'unverifiedIndexCodes', 'indexCodeWarnings']) {
+      assert.equal(Object.hasOwn(output.summary, key), false);
+    }
+  }
+});
+
+test('legacy restore stays disabled while enabled-empty state survives export and restore', () => {
+  const useDocumentStore = createStoreHarness();
+  useDocumentStore.getState().loadFromTaskState(sampleDocument());
+  assert.equal(useDocumentStore.getState().document.indexing, undefined);
+  assert.equal(Object.hasOwn(JSON.parse(useDocumentStore.getState().exportCanonicalJson()), 'indexing'), false);
+
+  const enabledEmpty = { ...sampleDocument(), indexing: { entries: [], warnings: [] } };
+  useDocumentStore.getState().loadCanonicalDocument(enabledEmpty);
+  const exported = JSON.parse(useDocumentStore.getState().exportCanonicalJson());
+  assert.deepEqual(exported.indexing, { entries: [], warnings: [] });
+  useDocumentStore.getState().loadFromTaskState(exported);
+  assert.deepEqual(plain(useDocumentStore.getState().document.indexing), { entries: [], warnings: [] });
+
+  const output = JSON.parse(useDocumentStore.getState().buildValidatedOutput());
+  assert.deepEqual(output.indexCodes, []);
+  assert.deepEqual(
+    ['totalIndexCodes', 'verifiedIndexCodes', 'unverifiedIndexCodes', 'indexCodeWarnings'].map((key) => output.summary[key]),
+    [0, 0, 0, 0]
+  );
 });
 
 test('nested opening stores each entered frame return target, and index selection commits drafts without focusing', () => {

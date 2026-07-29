@@ -90,6 +90,73 @@ test('local Action emulator accepts full App Task payloads with nested contentVa
   assert.equal(contentValidationData.automaticExtractionResultsPath, '/local/input_results.zip');
 });
 
+test('local Action emulator preserves nested and top-level indexCodes mode values', async () => {
+  const install = async (payload) => {
+    const storage = new Map();
+    const window = {
+      location: { search: '?uipathValidationPayload=/local/payload.json' },
+      __LOOPDOC_ACTION_TASK__: undefined,
+      __LOOPDOC_ACTION_HOST__: undefined,
+    };
+    const { installLocalActionEmulator } = loadTsModule(new URL('./localActionEmulator.ts', import.meta.url), {
+      globals: {
+        fetch: async () => ({ ok: true, json: async () => payload, status: 200 }),
+        process: { env: { NODE_ENV: 'development' } },
+        sessionStorage: {
+          getItem: (key) => storage.get(key) ?? null,
+          removeItem: (key) => storage.delete(key),
+          setItem: (key, value) => storage.set(key, value),
+        },
+        URLSearchParams,
+        window,
+      },
+      require: {
+        './contentValidationData': { normalizeContentValidationData: (value) => value },
+        './localProxy': {
+          DEFAULT_LOCAL_UIPATH_ARTIFACT_BASE_URL: '/local/',
+          DEFAULT_LOCAL_UIPATH_PROXY_URL: 'http://127.0.0.1:3100',
+          clearLocalUiPathArtifactBaseUrl: () => undefined,
+          clearLocalUiPathProxyUrl: () => undefined,
+          setLocalUiPathArtifactBaseUrl: () => undefined,
+          setLocalUiPathProxyUrl: () => undefined,
+        },
+      },
+    });
+
+    assert.equal(await installLocalActionEmulator(), true);
+    return window.__LOOPDOC_ACTION_TASK__.data;
+  };
+  const contentValidationData = { bucketId: 1, folderId: 2 };
+
+  assert.equal((await install({ indexCodes: ['top'], data: { contentValidationData, indexCodes: null } })).indexCodes, null);
+  assert.deepEqual((await install({ indexCodes: ['top'], data: { contentValidationData, indexCodes: [] } })).indexCodes, []);
+  assert.deepEqual((await install({ indexCodes: ['top'], data: { contentValidationData } })).indexCodes, ['top']);
+  assert.equal(Object.hasOwn(await install({ data: { contentValidationData } }), 'indexCodes'), false);
+
+  assert.deepEqual(
+    (
+      await install({
+        validation_action: { actionData: { data: { contentValidationData, indexCodes: [] } } },
+      })
+    ).indexCodes,
+    []
+  );
+  const malformedIndexCodes = await install({
+    validation_action: { actionData: { data: { contentValidationData, indexCodes: 'not-an-array' } } },
+  });
+  assert.equal(Object.hasOwn(malformedIndexCodes, 'indexCodes'), true);
+  assert.equal(malformedIndexCodes.indexCodes, 'not-an-array');
+  assert.equal(
+    (
+      await install({
+        indexCodes: ['outer'],
+        validation_action: { actionData: { data: { contentValidationData, indexCodes: null } } },
+      })
+    ).indexCodes,
+    null
+  );
+});
+
 test('local Action emulator installs from direct payload URL without separate bucket params', async () => {
   const storage = new Map();
   const window = {

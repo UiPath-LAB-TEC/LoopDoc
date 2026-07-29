@@ -65,6 +65,7 @@ export default function ExtractionPanel() {
   const document = useDocumentStore((s) => s.document);
   const documentTypeName = useDocumentStore((s) => s.document?.documentTypeName ?? null);
   const fields = useDocumentStore((s) => s.document?.fields ?? null);
+  const indexingEnabled = useDocumentStore((s) => s.document?.indexing !== undefined);
   const fieldGroups = useDocumentStore((s) => s.document?.fieldGroups ?? EMPTY_FIELD_GROUPS);
   const activeFieldId = useDocumentStore((s) => s.activeFieldId);
   const groupContext = useDocumentStore((s) => s.groupContext);
@@ -309,7 +310,7 @@ export default function ExtractionPanel() {
           className="flex min-h-0 flex-1 flex-col"
           style={{ minHeight: `${FIELD_PANEL_MIN_HEIGHT}px` }}
         >
-          <IndexingPanel />
+          {indexingEnabled && <IndexingPanel />}
 
           <div className="border-b border-[color:var(--workspace-border)] px-[var(--workspace-panel-px)] py-[calc(var(--workspace-panel-py)-3px)]">
             <span className="text-[10px] uppercase tracking-[0.12em] text-[var(--workspace-text-muted)]">Fields</span>

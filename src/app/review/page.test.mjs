@@ -91,3 +91,37 @@ test('projection and OCR warnings announce separately without disabling Submit a
   assert.match(JSON.stringify(view.toJSON()), /All items reviewed/);
   assert.match(JSON.stringify(view.toJSON()), /100%/);
 });
+
+test('disabled indexing excludes review copy and auto-confirm cards while field, group, and table validation remain counted', () => {
+  const disabledDocument = structuredClone(document);
+  disabledDocument.fields = [{
+    id: 'invoice-number', name: 'Invoice number', type: 'text', isMissing: false, values: [], value: 'INV-1', displayValue: 'INV-1',
+    confidence: 0.4, verified: false, bboxes: [], notes: '', provenance: null,
+  }];
+  disabledDocument.tables = [{
+    id: 'items', name: 'Items', columnDefs: [{ id: 'amount', name: 'Amount', type: 'number' }], rows: [{
+      confidence: 0.4,
+      cells: [{ columnId: 'amount', value: '10', displayValue: '10', confidence: 0.4, verified: false, isMissing: false, bboxes: [] }],
+    }],
+  }];
+  useReviewPreferencesStore.setState({ confidenceThresholds: { veryLow: 0.5, low: 0.75, high: 0.9 }, colorMode: 'light', density: 'comfortable' });
+  useDocumentStore.setState({ document: disabledDocument, vendorName: null, activeFieldId: null, activeCell: null, activeGroupComponentId: null });
+  useQueueStore.setState({ tasks: [], activeTaskId: null });
+  useUiPathValidationStore.setState({
+    mode: 'uipath', reviewStartedAt: null, readOnly: false, submitting: false, submitError: null, ocrWarnings: [],
+  });
+  const view = renderReact(React.createElement(ReviewPage));
+
+  try {
+    assert.match(textContent(view.root), /Reviewing 1 of 3/);
+    assert.match(textContent(view.root), /Table validation/);
+    fireEvent(view.getByRole('button', { name: 'Submit review' }), 'onClick');
+    const dialog = view.getByRole('dialog');
+    assert.match(textContent(dialog), /3 unconfirmed items/);
+    assert.match(textContent(dialog), /Fields/);
+    assert.match(textContent(dialog), /Table cells/);
+    assert.doesNotMatch(textContent(dialog), /index code/i);
+  } finally {
+    view.unmount();
+  }
+});

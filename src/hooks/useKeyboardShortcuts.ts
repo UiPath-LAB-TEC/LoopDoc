@@ -55,6 +55,7 @@ export function useKeyboardShortcuts() {
     function onKeyDown(e: KeyboardEvent) {
       if (!document) return;
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') return;
+      const indexingEnabled = document.indexing !== undefined;
 
       const pageCount = document.pageCount ?? 1;
       const hasTokenSelection = tokenSelection.tokenIds.length > 0 || Boolean(tokenSelection.bbox);
@@ -156,7 +157,7 @@ export function useKeyboardShortcuts() {
         case 'Enter':
           if (e.metaKey || e.ctrlKey) return;
           e.preventDefault();
-          if (activeIndexEntryId && !e.shiftKey) {
+          if (indexingEnabled && activeIndexEntryId && !e.shiftKey) {
             verifyIndexEntry(activeIndexEntryId);
             advanceToNextReviewTarget();
           } else if (activeRuleId) {
@@ -177,7 +178,7 @@ export function useKeyboardShortcuts() {
 
         case 'Delete':
         case 'Backspace':
-          if (activeIndexEntryId) {
+          if (indexingEnabled && activeIndexEntryId) {
             e.preventDefault();
             removeIndexEntry(activeIndexEntryId);
           }

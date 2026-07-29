@@ -41,7 +41,6 @@ import {
 import {
   addManualIndexEntry,
   confirmIndexEntries,
-  ensureIndexingState,
   indexWarningCount,
   parsePredictedIndexCodes,
   removeIndexEntry as removeIndexEntryFromState,
@@ -568,7 +567,7 @@ function reviewTargetCatalog(
     targets.push({ kind: 'rule', ruleId: rule.id, order: index });
   });
 
-  const indexEntries = [...ensureIndexingState(document.indexing).entries].sort((a, b) => {
+  const indexEntries = [...(document.indexing?.entries ?? [])].sort((a, b) => {
     const aCode = a.code.toLowerCase();
     const bCode = b.code.toLowerCase();
     if (aCode < bCode) return -1;
@@ -621,7 +620,7 @@ function buildReviewQueue(
       return Boolean(document.businessRules?.find((rule) => rule.id === target.ruleId && businessRuleNeedsReview(rule)));
     }
     if (target.kind === 'index') {
-      return !ensureIndexingState(document.indexing).entries.find((entry) => entry.id === target.entryId)?.verified;
+      return !document.indexing?.entries.find((entry) => entry.id === target.entryId)?.verified;
     }
     if (target.kind === 'field') return !document.fields.find((field) => field.id === target.fieldId)?.verified;
     if (target.kind === 'group-component') return eligibleGroupIds.has(target.componentId);
@@ -788,13 +787,17 @@ function prepareDocumentForReview(document: CanonicalDocument): CanonicalDocumen
   });
 }
 
-function documentWithIndexing(document: CanonicalDocument, indexCodes?: unknown): CanonicalDocument {
-  return {
-    ...document,
-    indexing: indexCodes === undefined
-      ? ensureIndexingState(document.indexing)
-      : parsePredictedIndexCodes(indexCodes),
-  };
+function documentWithIndexing(
+  document: CanonicalDocument,
+  options?: { indexCodes?: unknown }
+): CanonicalDocument {
+  if (!options || !Object.hasOwn(options, 'indexCodes')) return document;
+  const indexing = parsePredictedIndexCodes(options.indexCodes);
+  if (indexing) return { ...document, indexing };
+
+  const nextDocument = { ...document };
+  delete nextDocument.indexing;
+  return nextDocument;
 }
 
 function canMutateReviewState(): boolean {
@@ -823,7 +826,8 @@ function nextDocumentIndexing(
   document: CanonicalDocument,
   update: (indexing: CanonicalIndexingState) => CanonicalIndexingState
 ): CanonicalDocument {
-  return { ...document, indexing: update(ensureIndexingState(document.indexing)) };
+  if (!document.indexing) return document;
+  return { ...document, indexing: update(document.indexing) };
 }
 
 function emptyTokenSelection(): DocumentTokenSelection {
@@ -1151,14 +1155,17 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
 
   loadJson(raw) {
     const { vendorId, vendorName, document } = detectAndNormalize(raw);
-    get().loadCanonicalDocument(document, { vendorId, vendorName, rawJson: raw });
+    const options = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'indexCodes')
+      ? { indexCodes: (raw as { indexCodes?: unknown }).indexCodes }
+      : undefined;
+    get().loadCanonicalDocument(document, { vendorId, vendorName, rawJson: raw }, options);
   },
 
   loadCanonicalDocument(document, metadata, options) {
     commitGroupComponentDrafts();
     const columnNames = useReviewPreferencesStore.getState().tableColumnNames;
     const nextDocument = prepareDocumentForReview(
-      documentWithIndexing(applyTableColumnNameOverrides(document, columnNames), options?.indexCodes)
+      documentWithIndexing(applyTableColumnNameOverrides(document, columnNames), options)
     );
     const spatialOrder = useReviewPreferencesStore.getState().spatialQueueOrder;
     const firstTarget = buildReviewQueue(nextDocument, spatialOrder)[0] ?? null;
@@ -1249,6 +1256,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
 
   setActiveIndexEntry(entryId) {
     commitGroupComponentDrafts();
+    if (entryId && !get().document?.indexing?.entries.some((entry) => entry.id === entryId)) return;
     set({
       activeIndexEntryId: entryId,
       activeFieldId: null,
@@ -1489,7 +1497,9 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
           fieldGroups: (state.document.fieldGroups ?? []).map((group) =>
             confirmGroupDescendants(state.document!, group)
           ),
-          indexing: confirmIndexEntries(ensureIndexingState(state.document.indexing)),
+          ...(state.document.indexing
+            ? { indexing: confirmIndexEntries(state.document.indexing) }
+            : {}),
         },
       };
     });
@@ -2419,22 +2429,27 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
     commitGroupComponentDrafts();
     const { document } = get();
     if (!document) return '{}';
-    const finalIndexCodes = sortedFinalIndexCodes(document.indexing);
-    const indexEntries = ensureIndexingState(document.indexing).entries;
+    const indexing = document.indexing;
+    const finalIndexCodes = indexing ? sortedFinalIndexCodes(indexing) : [];
+    const indexEntries = indexing?.entries ?? [];
 
     const output = {
       documentId: document.documentId,
       documentType: document.documentType,
       documentTypeName: document.documentTypeName,
-      indexCodes: finalIndexCodes,
+      indexCodes: indexing ? finalIndexCodes : null,
       submittedAt: new Date().toISOString(),
       summary: {
         totalFields: document.fields.length,
         verifiedFields: document.fields.filter((f) => f.verified).length,
-        totalIndexCodes: finalIndexCodes.length,
-        verifiedIndexCodes: indexEntries.filter((entry) => entry.verified).length,
-        unverifiedIndexCodes: indexEntries.filter((entry) => !entry.verified).length,
-        indexCodeWarnings: indexWarningCount(document.indexing),
+        ...(indexing
+          ? {
+              totalIndexCodes: finalIndexCodes.length,
+              verifiedIndexCodes: indexEntries.filter((entry) => entry.verified).length,
+              unverifiedIndexCodes: indexEntries.filter((entry) => !entry.verified).length,
+              indexCodeWarnings: indexWarningCount(indexing),
+            }
+          : {}),
         totalBusinessRules: document.businessRules?.length ?? 0,
         passedBusinessRules: (document.businessRules ?? []).filter((rule) => rule.status === 'passed').length,
         failedBusinessRules: (document.businessRules ?? []).filter((rule) => rule.status === 'failed').length,

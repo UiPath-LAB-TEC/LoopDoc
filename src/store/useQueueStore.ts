@@ -75,7 +75,9 @@ function makeId(): string {
 }
 
 function topLevelIndexCodes(raw: unknown): unknown {
-  return raw && typeof raw === 'object' && 'indexCodes' in raw
+  return raw &&
+    typeof raw === 'object' &&
+    Object.prototype.hasOwnProperty.call(raw, 'indexCodes')
     ? (raw as { indexCodes?: unknown }).indexCodes
     : undefined;
 }
@@ -97,10 +99,11 @@ export const useQueueStore = create<QueueStore>()(
         const columnNames = preferences.tableColumnNames;
         const newTasks: QueueTask[] = rawJsonList.map((raw, index) => {
           const { vendorId, vendorName, document } = detectAndNormalize(raw);
+          const indexing = parsePredictedIndexCodes(topLevelIndexCodes(raw));
           const documentState = prepareDocumentForReview(
             {
               ...applyTableColumnNameOverrides(document, columnNames),
-              indexing: parsePredictedIndexCodes(topLevelIndexCodes(raw)),
+              ...(indexing === undefined ? {} : { indexing }),
             },
             {
               autoConfirmPassedRuleValues: preferences.autoConfirmPassedRuleValues,

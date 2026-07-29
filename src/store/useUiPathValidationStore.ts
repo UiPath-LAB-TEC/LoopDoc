@@ -183,7 +183,9 @@ export const useUiPathValidationStore = create<UiPathValidationStore>((set, get)
         vendorName: 'UiPath Document Understanding',
         rawJson: artifacts.sourceExtractionResult,
       }, {
-        indexCodes: actionTask.inputs.indexCodes,
+        ...(Object.hasOwn(actionTask.inputs, 'indexCodes')
+          ? { indexCodes: actionTask.inputs.indexCodes }
+          : {}),
       });
       useDocumentStore
         .getState()
@@ -259,9 +261,11 @@ export const useUiPathValidationStore = create<UiPathValidationStore>((set, get)
       };
       const outputs: UiPathActionOutputs = {
         documentId: document.documentId,
-        indexCodes: Array.isArray(validatedOutput.indexCodes)
-          ? validatedOutput.indexCodes.filter((item): item is string => typeof item === 'string')
-          : [],
+        indexCodes: document.indexing === undefined
+          ? null
+          : Array.isArray(validatedOutput.indexCodes)
+            ? validatedOutput.indexCodes.filter((item): item is string => typeof item === 'string')
+            : [],
         validatedExtractionResultsPath: outputPath,
         reviewSummary: reviewedSummary(document, activeSeconds),
         reviewStatus: 'completed',

@@ -46,7 +46,11 @@ function moduleDependencies(store, fieldGroups, groupKeyboard, reviewPreferences
       emptyIndexingState() { return { entries: [], warnings: [] }; },
       ensureIndexingState(indexing) { return indexing ?? { entries: [], warnings: [] }; },
       indexWarningCount(indexing) { return (indexing?.warnings.length ?? 0) + (indexing?.entries.filter((entry) => entry.warning).length ?? 0); },
-      parsePredictedIndexCodes() { return { entries: [], warnings: [] }; },
+      parsePredictedIndexCodes(indexCodes) {
+        return Array.isArray(indexCodes)
+          ? { entries: [], warnings: [] }
+          : { entries: [], warnings: ['indexCodes must be a string array.'] };
+      },
       removeIndexEntry(indexing, entryId) {
         return { ...indexing, entries: indexing.entries.filter((entry) => entry.id !== entryId) };
       },

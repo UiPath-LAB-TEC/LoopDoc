@@ -36,6 +36,25 @@ test('action runtime accepts PascalCase ContentValidationData input keys', async
   assert.equal(task.contentValidationData, contentValidationData);
 });
 
+test('action runtime preserves raw indexCodes input values', async () => {
+  const module = loadTsModule(new URL('./actionRuntime.ts', import.meta.url));
+  const contentValidationData = { bucketId: 10, folderId: 20 };
+  const cases = [
+    [{}, false, undefined],
+    [{ indexCodes: null }, true, null],
+    [{ indexCodes: [] }, true, []],
+    [{ indexCodes: 'not-an-array' }, true, 'not-an-array'],
+  ];
+
+  for (const [extraInputs, hasIndexCodes, expected] of cases) {
+    const inputs = { contentValidationData, ...extraInputs };
+    const task = await module.loadActionTask({ getTask: async () => ({ data: inputs }) });
+
+    assert.equal(Object.hasOwn(task.inputs, 'indexCodes'), hasIndexCodes);
+    assert.deepEqual(task.inputs.indexCodes, expected);
+  }
+});
+
 test('action runtime fetches App Task data from Action Center proxy when host bridge is absent', async () => {
   const contentValidationData = { BucketId: 83288, FolderId: 767173 };
   const requests = [];
@@ -324,6 +343,7 @@ test('action runtime completes through Action Center postMessage protocol when n
   });
   const outputs = {
     documentId: 'doc-1',
+    indexCodes: null,
     validatedExtractionResultsPath: '/validated.zip',
     reviewSummary: {},
     reviewStatus: 'completed',
@@ -347,6 +367,7 @@ test('action runtime falls back to Tasks API completion when host and postMessag
   const completions = [];
   const outputs = {
     documentId: 'doc-1',
+    indexCodes: [],
     validatedExtractionResultsPath: '/validated.zip',
     reviewSummary: {},
     reviewStatus: 'completed',
@@ -403,6 +424,7 @@ test('action runtime writes outputs before completing with Submit outcome', asyn
   const calls = [];
   const outputs = {
     documentId: 'doc-1',
+    indexCodes: ['Replacement'],
     validatedExtractionResultsPath: '/validated.zip',
     reviewSummary: {},
     reviewStatus: 'completed',

@@ -447,6 +447,9 @@ export interface CanonicalDocument {
   warnings?: ProjectionWarning[];
   reviewProfile?: DocumentReviewProfile;
   businessRules?: BusinessRuleResult[];
-  /** Document-level indexing values validated separately from DU extraction. */
+  /**
+   * Document-level indexing values validated separately from DU extraction.
+   * Its absence is the canonical disabled mode; a present empty state is enabled.
+   */
   indexing?: CanonicalIndexingState;
 }

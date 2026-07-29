@@ -14,8 +14,10 @@ function plain(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
-test('predicted parsing handles missing, malformed, non-string, duplicate, and out-of-catalog inputs', () => {
-  assert.deepEqual(plain(state.parsePredictedIndexCodes(undefined)), { entries: [], warnings: [] });
+test('predicted parsing distinguishes disabled input from enabled empty, valid, and invalid predictions', () => {
+  assert.equal(state.parsePredictedIndexCodes(undefined), undefined);
+  assert.equal(state.parsePredictedIndexCodes(null), undefined);
+  assert.deepEqual(plain(state.parsePredictedIndexCodes([])), { entries: [], warnings: [] });
 
   const malformed = state.parsePredictedIndexCodes('Replacement');
   assert.equal(malformed.entries.length, 0);

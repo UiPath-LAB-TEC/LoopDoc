@@ -17,7 +17,7 @@ export interface UiPathActionOutputs {
   /** Reviewed document identifier. */
   documentId: string;
   /** Reviewed document-level indexing codes. */
-  indexCodes: string[];
+  indexCodes: string[] | null;
   /** Bucket path containing the validated extraction results artifact. */
   validatedExtractionResultsPath: string;
   /** Review counts and timing metadata. */

@@ -49,11 +49,33 @@ function objectRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
+function hasOwnProperty(value: Record<string, unknown>, property: string): boolean {
+  return Object.prototype.hasOwnProperty.call(value, property);
+}
+
 function localPayloadIndexCodes(payload: unknown): unknown {
   const payloadRecord = objectRecord(payload);
   const dataRecord = objectRecord(payloadRecord.data);
+  const validationActionRecord = objectRecord(payloadRecord.validation_action ?? payload);
+  const actionDataRecord = objectRecord(validationActionRecord.actionData ?? validationActionRecord);
+  const nestedDataRecord = objectRecord(actionDataRecord.data);
 
-  return dataRecord.indexCodes ?? payloadRecord.indexCodes;
+  if (hasOwnProperty(nestedDataRecord, 'indexCodes')) return nestedDataRecord.indexCodes;
+  if (hasOwnProperty(dataRecord, 'indexCodes')) return dataRecord.indexCodes;
+  if (hasOwnProperty(payloadRecord, 'indexCodes')) return payloadRecord.indexCodes;
+  return undefined;
+}
+
+function localPayloadHasIndexCodes(payload: unknown): boolean {
+  const payloadRecord = objectRecord(payload);
+  const validationActionRecord = objectRecord(payloadRecord.validation_action ?? payload);
+  const actionDataRecord = objectRecord(validationActionRecord.actionData ?? validationActionRecord);
+
+  return (
+    hasOwnProperty(objectRecord(actionDataRecord.data), 'indexCodes') ||
+    hasOwnProperty(objectRecord(payloadRecord.data), 'indexCodes') ||
+    hasOwnProperty(payloadRecord, 'indexCodes')
+  );
 }
 
 function isLoopbackHost(hostname: string): boolean {
@@ -232,7 +254,7 @@ export async function installLocalActionEmulator(): Promise<boolean> {
   const rawTask = {
     data: {
       contentValidationData,
-      indexCodes: localPayloadIndexCodes(payload),
+      ...(localPayloadHasIndexCodes(payload) ? { indexCodes: localPayloadIndexCodes(payload) } : {}),
     },
     isReadOnly: false,
     localPayload: payload,

@@ -9,6 +9,7 @@
       },
       "indexCodes": {
         "type": "array",
+        "nullable": true,
         "required": false,
         "items": {
           "type": "string"
@@ -27,11 +28,12 @@
       },
       "indexCodes": {
         "type": "array",
+        "nullable": true,
         "required": true,
         "items": {
           "type": "string"
         },
-        "description": "Reviewed document-level index codes."
+        "description": "Reviewed document-level index codes, or null when indexing is disabled."
       },
       "validatedExtractionResultsPath": {
         "type": "string",

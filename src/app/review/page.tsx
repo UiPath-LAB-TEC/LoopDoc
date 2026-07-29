@@ -196,7 +196,7 @@ export default function ReviewPage() {
           )
       )
     );
-    const indexEntries = document.indexing?.entries ?? [];
+    const indexEntries = document.indexing === undefined ? [] : document.indexing.entries;
     const unconfirmedIndexCount = indexEntries.filter((entry) => !entry.verified).length;
     const allReviewableFields = document.fields.filter(
       (field) => field.isMissing || confidenceLevel(field.confidence, thresholds) !== 'high'
@@ -278,6 +278,7 @@ export default function ReviewPage() {
   const reviewableTasks = isUiPathMode ? [] : tasks.filter((t) => t.status !== 'completed');
   const activeIndex = reviewableTasks.findIndex((t) => t.id === activeTaskId);
   const hasTables = document.tables.length > 0;
+  const indexingEnabled = document.indexing !== undefined;
   const warnings = document.warnings ?? [];
   const {
     reviewQueueTotal,
@@ -349,7 +350,7 @@ export default function ReviewPage() {
     if (submitted || uiPathSubmitting || uiPathReadOnly) return;
     const currentDocument = useDocumentStore.getState().document;
     const currentUnconfirmedSubmitCount = currentDocument
-      ? (currentDocument.indexing?.entries ?? []).filter((entry) => !entry.verified).length +
+      ? (currentDocument.indexing === undefined ? [] : currentDocument.indexing.entries).filter((entry) => !entry.verified).length +
         currentDocument.fields.filter((field) => !field.verified).length +
         (currentDocument.fieldGroups ?? [])
           .flatMap((group) => group.occurrences.flatMap(groupDescendantComponents))
@@ -590,15 +591,17 @@ export default function ReviewPage() {
                 </h2>
                 <p className="mt-1 text-sm leading-5 text-[var(--workspace-text-muted)]">
                   LoopDoc found {pluralize(unconfirmedSubmitCount, 'unconfirmed item')}. Choosing yes marks the
-                  current index codes, fields, and table values as validated and submits the review.
+                  current {indexingEnabled ? 'index codes, fields, and table values' : 'fields and table values'} as validated and submits the review.
                 </p>
               </div>
             </div>
             <div className="mb-5 grid grid-cols-2 gap-2 text-xs">
-              <div className="rounded-md border border-[color:var(--workspace-border)] bg-[var(--workspace-panel-muted)] px-3 py-2">
-                <div className="text-[var(--workspace-text-muted)]">Index codes</div>
-                <div className="mt-1 font-mono text-lg text-[var(--workspace-text)]">{unconfirmedIndexCount}</div>
-              </div>
+              {indexingEnabled && (
+                <div className="rounded-md border border-[color:var(--workspace-border)] bg-[var(--workspace-panel-muted)] px-3 py-2">
+                  <div className="text-[var(--workspace-text-muted)]">Index codes</div>
+                  <div className="mt-1 font-mono text-lg text-[var(--workspace-text)]">{unconfirmedIndexCount}</div>
+                </div>
+              )}
               <div className="rounded-md border border-[color:var(--workspace-border)] bg-[var(--workspace-panel-muted)] px-3 py-2">
                 <div className="text-[var(--workspace-text-muted)]">Fields</div>
                 <div className="mt-1 font-mono text-lg text-[var(--workspace-text)]">{unconfirmedFieldCount}</div>
