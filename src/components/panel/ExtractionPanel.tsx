@@ -9,18 +9,22 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { CheckCheck, ShieldCheck } from 'lucide-react';
-import type { CanonicalField } from '@/types/canonical';
+import type { CanonicalField, CanonicalFieldGroup } from '@/types/canonical';
 import { useDocumentStore } from '@/store/useDocumentStore';
 import { useReviewPreferencesStore } from '@/store/useReviewPreferencesStore';
+import { allGroupComponents, canMutateGroupComponent, isFieldGroupVisible, isGroupComponentReviewTarget } from '@/lib/fieldGroups';
 import { cn, confidenceLevel } from '@/lib/utils';
 import FieldItem from './FieldItem';
 import BusinessRulesPanel from './BusinessRulesPanel';
+import FieldGroupList from './FieldGroupList';
+import FieldGroupEditor from './FieldGroupEditor';
 
 const FIELD_PANEL_MIN_HEIGHT = 220;
 const BUSINESS_RULES_PANEL_MIN_HEIGHT = 160;
 const BUSINESS_RULES_PANEL_MAX_HEIGHT = 620;
 const BUSINESS_RULES_RESIZE_HANDLE_HEIGHT = 6;
 const RESIZE_STEP = 24;
+const EMPTY_FIELD_GROUPS: CanonicalFieldGroup[] = [];
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -58,9 +62,12 @@ function sortFieldsSpatially(fields: CanonicalField[]): CanonicalField[] {
 
 export default function ExtractionPanel() {
   const document = useDocumentStore((s) => s.document);
+  const documentTypeName = useDocumentStore((s) => s.document?.documentTypeName ?? null);
+  const fields = useDocumentStore((s) => s.document?.fields ?? null);
+  const fieldGroups = useDocumentStore((s) => s.document?.fieldGroups ?? EMPTY_FIELD_GROUPS);
   const activeFieldId = useDocumentStore((s) => s.activeFieldId);
+  const groupContext = useDocumentStore((s) => s.groupContext);
   const showOnlyLowConfidence = useDocumentStore((s) => s.showOnlyLowConfidence);
-  const confidenceThreshold = useDocumentStore((s) => s.confidenceThreshold);
   const setShowOnlyLowConfidence = useDocumentStore((s) => s.setShowOnlyLowConfidence);
   const vendorName = useDocumentStore((s) => s.vendorName);
   const thresholds = useReviewPreferencesStore((s) => s.confidenceThresholds);
@@ -93,25 +100,40 @@ export default function ExtractionPanel() {
   );
 
   const visibleFields = useMemo(() => {
-    if (!document) return [];
+    if (!fields) return [];
     const base = showOnlyLowConfidence
-      ? document.fields.filter(
+      ? fields.filter(
           (f) => !f.verified && (f.isMissing || confidenceLevel(f.confidence, thresholds) !== 'high')
         )
-      : document.fields;
+      : fields;
     return spatialQueueOrder ? sortFieldsSpatially(base) : base;
-  }, [document, showOnlyLowConfidence, confidenceThreshold, thresholds, spatialQueueOrder]);
+  }, [fields, showOnlyLowConfidence, thresholds, spatialQueueOrder]);
+
+  const visibleFieldGroups = useMemo(
+    () => fieldGroups.filter((group) => isFieldGroupVisible(group, {
+      lowConfidenceOnly: showOnlyLowConfidence,
+      thresholds,
+    })),
+    [fieldGroups, showOnlyLowConfidence, thresholds]
+  );
 
   const stats = useMemo(() => {
-    if (!document) return null;
-    const total = document.fields.length;
-    const autoVerified = document.fields.filter((f) => f.verified && f.autoVerifiedByBusinessRule).length;
-    const humanVerified = document.fields.filter((f) => f.verified && !f.autoVerifiedByBusinessRule).length;
-    const needsReview = document.fields.filter(
+    if (!fields || !document) return null;
+    const groupComponents = allGroupComponents(document).filter((component) =>
+      canMutateGroupComponent(document, component.id)
+    );
+    const total = fields.length + groupComponents.length;
+    const allComponents = [...fields, ...groupComponents];
+    const autoVerified = allComponents.filter((f) => f.verified && f.autoVerifiedByBusinessRule).length;
+    const humanVerified = allComponents.filter((f) => f.verified && !f.autoVerifiedByBusinessRule).length;
+    const needsReview = fields.filter(
       (f) => !f.verified && (f.isMissing || confidenceLevel(f.confidence, thresholds) !== 'high')
+    ).length + groupComponents.filter(
+      (component) =>
+        isGroupComponentReviewTarget(component, { lowConfidenceOnly: true, thresholds })
     ).length;
     return { total, autoVerified, humanVerified, needsReview };
-  }, [document, thresholds]);
+  }, [document, fields, thresholds]);
   const progressSegments = useMemo(() => {
     if (!stats || stats.total === 0) return [];
 
@@ -200,7 +222,7 @@ export default function ExtractionPanel() {
     };
   }, [setBusinessRulesPanelHeight]);
 
-  if (!document) {
+  if (!fields) {
     return (
       <div className="review-surface flex h-full items-center justify-center text-sm text-[var(--workspace-text-muted)]">
         No document loaded
@@ -218,7 +240,7 @@ export default function ExtractionPanel() {
                 Field validation
               </h2>
               <span className="truncate text-xs text-[var(--workspace-text-dim)]">
-                {document.documentTypeName}
+                {documentTypeName}
               </span>
             </div>
             {vendorName && (
@@ -291,22 +313,31 @@ export default function ExtractionPanel() {
           </div>
 
           <div className="min-h-0 flex-1 overflow-hidden">
-            <div className="field-list review-scroll h-full overflow-y-auto">
-              {visibleFields.length === 0 ? (
+            {groupContext.length > 0 && <FieldGroupEditor />}
+            {groupContext.length === 0 && <div className="field-list review-scroll h-full overflow-y-auto">
+               {visibleFields.length === 0 && visibleFieldGroups.length === 0 ? (
                 <div className="flex h-32 flex-col items-center justify-center gap-2 text-xs text-[var(--workspace-text-muted)]">
                   <CheckCheck size={20} />
                   <span>All fields reviewed</span>
                 </div>
               ) : (
-                visibleFields.map((field) => (
+                <>
+                {visibleFields.map((field) => (
                   <FieldItem
                     key={field.id}
                     field={field}
                     isActive={field.id === activeFieldId}
                   />
-                ))
+                ))}
+                 {visibleFieldGroups.length > 0 && (
+                   <section>
+                     <div className="border-y border-[color:var(--workspace-border)] px-[var(--workspace-panel-px)] py-[calc(var(--workspace-panel-py)-3px)]"><span className="text-[10px] uppercase tracking-[0.12em] text-[var(--workspace-text-muted)]">Field groups</span></div>
+                      <FieldGroupList groups={visibleFieldGroups} />
+                   </section>
+                 )}
+                </>
               )}
-            </div>
+            </div>}
           </div>
         </section>
 

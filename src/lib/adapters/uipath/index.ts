@@ -293,6 +293,8 @@ export const uipathAdapter: VendorAdapter = {
       pageCount: doc.Bounds?.PageCount ?? 1,
       fields,
       tables,
+      fieldGroups: [],
+      warnings: [],
     };
   },
 };

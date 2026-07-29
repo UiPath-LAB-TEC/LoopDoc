@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { normalizeSdkExtractionResult } from '@/lib/adapters/uipath/sdkNormalize';
-import { normalizeDocumentTokens } from '@/lib/documentTokens';
+import { createDocumentTokenWarningCollector, normalizeDocumentTokens } from '@/lib/documentTokens';
 import { toValidatedExtractionResult } from '@/lib/adapters/uipath';
 import {
   completeActionTask,
@@ -15,9 +15,10 @@ import {
   getBucketClient,
   loadValidationArtifacts,
   uploadValidatedExtractionResult,
-  type ExtractionResult,
+  type ExtractionResultCasing,
   type LoadedValidationArtifacts,
 } from '@/lib/uipath/validationArtifacts';
+import { sliceRawOcrTextByPage, type RawOcrPage } from '@/lib/rawOcrText';
 import { useDocumentStore } from './useDocumentStore';
 import type { CanonicalDocument } from '@/types/canonical';
 
@@ -30,10 +31,16 @@ interface UiPathValidationStore {
   actionTask: UiPathActionTask | null;
   /** UiPath ContentValidationData input. */
   contentValidationData: ContentValidationData | null;
-  /** Original automatic extraction result used as the patch source. */
-  originalExtractionResult: ExtractionResult | null;
+  /** Untouched automatic extraction result used as the patch source. */
+  sourceExtractionResult: Record<string, unknown> | null;
+  /** Casing profile for the automatic extraction result. */
+  extractionResultCasing: ExtractionResultCasing | null;
   /** Downloaded validation artifact metadata and optional auxiliary artifacts. */
   artifacts: LoadedValidationArtifacts | null;
+  /** Raw OCR source-text slices by zero-based canonical page, available only for UiPath Actions. */
+  rawOcrPages: RawOcrPage[];
+  /** User-presentable, non-blocking diagnostics from Action OCR artifacts and page slicing. */
+  ocrWarnings: string[];
   /** True while LoopDoc is loading UiPath task data. */
   loading: boolean;
   /** True while LoopDoc is submitting validated output to UiPath. */
@@ -78,8 +85,11 @@ export const useUiPathValidationStore = create<UiPathValidationStore>((set, get)
   mode: 'local',
   actionTask: null,
   contentValidationData: null,
-  originalExtractionResult: null,
+  sourceExtractionResult: null,
+  extractionResultCasing: null,
   artifacts: null,
+  rawOcrPages: [],
+  ocrWarnings: [],
   loading: false,
   submitting: false,
   readOnly: false,
@@ -95,6 +105,8 @@ export const useUiPathValidationStore = create<UiPathValidationStore>((set, get)
       loading: true,
       error: null,
       submitError: null,
+      rawOcrPages: [],
+      ocrWarnings: [],
     });
 
     try {
@@ -107,19 +119,73 @@ export const useUiPathValidationStore = create<UiPathValidationStore>((set, get)
       const contentValidationData = assertContentValidationData(actionTask.contentValidationData);
       const buckets = await getBucketClient();
       const artifacts = await loadValidationArtifacts(contentValidationData, buckets);
-      const canonicalDocument = normalizeSdkExtractionResult(artifacts.extractionResult, {
+      const normalizedDocument = normalizeSdkExtractionResult(artifacts.extractionResult, {
         taxonomy: artifacts.taxonomy,
+        sourceExtractionResult: artifacts.sourceExtractionResult,
+        sourceCasing: artifacts.extractionResultCasing,
       });
+      const tokenWarnings = createDocumentTokenWarningCollector();
+      const documentTokens = normalizeDocumentTokens(artifacts.documentObjectModel, tokenWarnings);
+      const canonicalDocument: CanonicalDocument = tokenWarnings.warnings.length > 0
+        ? {
+            ...normalizedDocument,
+            warnings: [...(normalizedDocument.warnings ?? []), ...tokenWarnings.warnings],
+          }
+        : normalizedDocument;
+      const ocrWarnings: string[] = artifacts.ocrArtifactIssues.map((issue) => {
+        switch (issue) {
+          case 'missing-ocr-text':
+            return 'Raw OCR text is unavailable because the Action did not provide an OCR text artifact.';
+          case 'missing-ocr-dom':
+            return 'Raw OCR text is unavailable because the Action did not provide an OCR DOM artifact.';
+          case 'unreadable-ocr-text':
+            return 'Raw OCR text is unavailable because the OCR text artifact could not be read.';
+          case 'unreadable-ocr-dom':
+            return 'Raw OCR text is unavailable because the OCR DOM artifact could not be read.';
+          case 'unusable-ocr-dom':
+            return 'Raw OCR text is unavailable because the OCR DOM artifact could not be used.';
+        }
+      });
+      let rawOcrPages: RawOcrPage[];
+
+      if (artifacts.text !== null && artifacts.documentObjectModel !== null) {
+        try {
+          const rawOcrPageSet = sliceRawOcrTextByPage(
+            artifacts.text,
+            artifacts.documentObjectModel,
+            canonicalDocument.pageCount
+          );
+          rawOcrPages = rawOcrPageSet.pages;
+          ocrWarnings.push(...rawOcrPageSet.warnings.map((warning) => warning.message));
+        } catch {
+          const message = 'Raw OCR text is unavailable because page text could not be prepared.';
+          rawOcrPages = Array.from({ length: canonicalDocument.pageCount }, (_, page) => ({
+            status: 'unavailable',
+            page,
+            text: null,
+            warning: { code: 'page-slicing-failed', pageIndex: page, message },
+          }));
+          ocrWarnings.push(message);
+        }
+      } else {
+        const message = 'Raw OCR text is unavailable because required OCR artifacts could not be loaded.';
+        rawOcrPages = Array.from({ length: canonicalDocument.pageCount }, (_, page) => ({
+          status: 'unavailable',
+          page,
+          text: null,
+          warning: { code: 'ocr-artifacts-unavailable', pageIndex: page, message },
+        }));
+      }
 
       setUiPathReadOnly(actionTask.readOnly);
       useDocumentStore.getState().loadCanonicalDocument(canonicalDocument, {
         vendorId: 'uipath',
         vendorName: 'UiPath Document Understanding',
-        rawJson: artifacts.extractionResult,
+        rawJson: artifacts.sourceExtractionResult,
       });
       useDocumentStore
         .getState()
-        .loadDocumentTokens(normalizeDocumentTokens(artifacts.documentObjectModel));
+        .loadDocumentTokens(documentTokens);
 
       if (artifacts.documentMediaUrl && artifacts.documentMediaType) {
         useDocumentStore.getState().setMedia(artifacts.documentMediaUrl, artifacts.documentMediaType);
@@ -131,8 +197,11 @@ export const useUiPathValidationStore = create<UiPathValidationStore>((set, get)
         mode: 'uipath',
         actionTask,
         contentValidationData,
-        originalExtractionResult: artifacts.extractionResult,
+        sourceExtractionResult: artifacts.sourceExtractionResult,
+        extractionResultCasing: artifacts.extractionResultCasing,
         artifacts,
+        rawOcrPages,
+        ocrWarnings,
         loading: false,
         readOnly: actionTask.readOnly,
         reviewStartedAt: Date.now(),
@@ -142,16 +211,20 @@ export const useUiPathValidationStore = create<UiPathValidationStore>((set, get)
       set({
         loading: false,
         error: errorMessage(error),
+        rawOcrPages: [],
+        ocrWarnings: [],
       });
       return true;
     }
   },
 
   async submitUiPathReview() {
+    useDocumentStore.getState().commitAllGroupComponentDrafts();
     const {
       actionTask,
       contentValidationData,
-      originalExtractionResult,
+      sourceExtractionResult,
+      extractionResultCasing,
       artifacts,
       readOnly,
       reviewStartedAt,
@@ -159,7 +232,7 @@ export const useUiPathValidationStore = create<UiPathValidationStore>((set, get)
     const document = useDocumentStore.getState().document;
 
     if (readOnly) throw new Error('This UiPath action task is read-only.');
-    if (!contentValidationData || !originalExtractionResult || !artifacts || !document) {
+    if (!contentValidationData || !sourceExtractionResult || !extractionResultCasing || !artifacts || !document) {
       throw new Error('UiPath validation state is not ready to submit.');
     }
 
@@ -167,7 +240,9 @@ export const useUiPathValidationStore = create<UiPathValidationStore>((set, get)
 
     try {
       const buckets = await getBucketClient();
-      const validatedExtractionResult = toValidatedExtractionResult(originalExtractionResult, document);
+      const validatedExtractionResult = toValidatedExtractionResult(sourceExtractionResult, document, {
+        casing: extractionResultCasing,
+      });
       const outputPath = await uploadValidatedExtractionResult(
         contentValidationData,
         buckets,
@@ -199,13 +274,17 @@ export const useUiPathValidationStore = create<UiPathValidationStore>((set, get)
   },
 
   resetUiPath() {
+    useDocumentStore.getState().commitAllGroupComponentDrafts();
     setUiPathReadOnly(false);
     set({
       mode: 'local',
       actionTask: null,
       contentValidationData: null,
-      originalExtractionResult: null,
+      sourceExtractionResult: null,
+      extractionResultCasing: null,
       artifacts: null,
+      rawOcrPages: [],
+      ocrWarnings: [],
       loading: false,
       submitting: false,
       readOnly: false,

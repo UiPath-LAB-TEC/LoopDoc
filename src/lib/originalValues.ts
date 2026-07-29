@@ -1,4 +1,4 @@
-import type { CanonicalDocument, CanonicalField, CanonicalTableCell } from '@/types/canonical';
+import type { CanonicalDocument, CanonicalField, CanonicalFieldGroup, CanonicalGroupComponent, CanonicalTableCell } from '@/types/canonical';
 
 function hasOwnValue<T extends object>(item: T, key: keyof T): boolean {
   return Object.prototype.hasOwnProperty.call(item, key);
@@ -30,6 +30,34 @@ function snapshotCell(cell: CanonicalTableCell): CanonicalTableCell {
   };
 }
 
+/** Snapshots group-only state needed to restore all reviewer-editable leaf properties. */
+function snapshotGroupComponent(component: CanonicalGroupComponent): CanonicalGroupComponent {
+  if (component.originalGroupState) return component;
+  return {
+    ...component,
+    originalGroupState: {
+      values: component.values.map((value) => ({ ...value, bboxes: [...value.bboxes] })),
+      value: component.value,
+      displayValue: component.displayValue,
+      confidence: component.confidence,
+      verified: component.verified,
+      isMissing: component.isMissing,
+      bboxes: [...component.bboxes],
+    },
+  };
+}
+
+/** Recursively snapshots native group leaves without changing scalar/table behavior. */
+function snapshotGroup(group: CanonicalFieldGroup): CanonicalFieldGroup {
+  return {
+    ...group,
+    occurrences: group.occurrences.map((occurrence) => ({
+      ...occurrence,
+      children: occurrence.children.map((child) => child.kind === 'component' ? snapshotGroupComponent(child) : snapshotGroup(child)),
+    })),
+  };
+}
+
 export function withOriginalValueSnapshots(document: CanonicalDocument): CanonicalDocument {
   return {
     ...document,
@@ -41,6 +69,7 @@ export function withOriginalValueSnapshots(document: CanonicalDocument): Canonic
         cells: row.cells.map(snapshotCell),
       })),
     })),
+    fieldGroups: document.fieldGroups?.map(snapshotGroup),
   };
 }
 

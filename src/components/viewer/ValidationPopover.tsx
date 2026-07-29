@@ -26,6 +26,9 @@ import { fieldReviewReasons, cellReviewReasons, reasonColorClass } from '@/lib/r
 import { businessRuleTableSummaries } from '@/lib/businessRules';
 import { originalDraftValue } from '@/lib/originalValues';
 import { isReviewableTableCell, rowContextLabel } from '@/lib/reviewProfile';
+import { findGroupComponent, groupComponentLabel, groupComponentMutationBlockReason } from '@/lib/fieldGroups';
+import { routeGroupKeyDown } from '@/lib/groupKeyboard';
+import { isUiPathReadOnly } from '@/lib/uipath/readOnly';
 import { cn, confidenceLevel, type ConfidenceThresholds } from '@/lib/utils';
 import FieldTypeBadge from '@/components/common/FieldTypeBadge';
 import ConfidenceBadge from '@/components/panel/ConfidenceBadge';
@@ -40,7 +43,6 @@ import {
 } from '@/components/businessRules/BusinessRuleBadges';
 
 interface ValidationPopoverProps {
-  document: CanonicalDocument;
   currentPage: number;
 }
 
@@ -138,6 +140,25 @@ type ActiveTarget =
       rowIndex: number;
       contextCells: RowCellTarget[];
       cells: RowCellTarget[];
+    }
+  | {
+      kind: 'group-component';
+      key: string;
+      label: string;
+      type: FieldType;
+      value: string;
+      displayValue: string | null;
+      confidence: number;
+      verified: boolean;
+      autoVerifiedByBusinessRule?: boolean;
+      autoVerifiedRuleIds?: string[];
+      isMissing: boolean;
+      originalValue?: string | null;
+       originalDisplayValue?: string | null;
+       groupOriginalValue?: string | null;
+       hasGroupOriginalState: boolean;
+       bbox: NormalizedBBox;
+      componentId: string;
     };
 
 const MIN_SINGLE_CARD_WIDTH = 300;
@@ -305,6 +326,8 @@ function targetRelatedRuleSummaries(
         );
       }
 
+      if (target.kind === 'group-component') return false;
+
       return (
         relatedTarget.kind === 'cell' &&
         relatedTarget.tableId === target.tableId &&
@@ -355,6 +378,8 @@ function businessRuleIdsForPopoverTarget(
       target.autoVerifiedRuleIds
     );
   }
+
+  if (target.kind === 'group-component') return [];
 
   return businessRuleIdsForRowTarget(document, target.tableId, target.rowIndex);
 }
@@ -667,9 +692,30 @@ function StatusBadge({
   return <Check size={size} />;
 }
 
-export default function ValidationPopover({ document, currentPage }: ValidationPopoverProps) {
+export default function ValidationPopover({ currentPage }: ValidationPopoverProps) {
+  const documentId = useDocumentStore((state) => state.document?.documentId);
+  const fields = useDocumentStore((state) => state.document?.fields);
+  const tables = useDocumentStore((state) => state.document?.tables);
+  const businessRules = useDocumentStore((state) => state.document?.businessRules);
+  const reviewProfile = useDocumentStore((state) => state.document?.reviewProfile);
   const activeFieldId = useDocumentStore((s) => s.activeFieldId);
   const activeCell = useDocumentStore((s) => s.activeCell);
+  const activeGroupComponentId = useDocumentStore((s) => s.activeGroupComponentId);
+  const activeGroupComponent = useDocumentStore((state) =>
+    state.activeGroupComponentId && state.document
+      ? findGroupComponent(state.document, state.activeGroupComponentId)
+      : null
+  );
+  const activeGroupComponentLabel = useDocumentStore((state) =>
+    state.activeGroupComponentId && state.document
+      ? groupComponentLabel(state.document, state.activeGroupComponentId)
+      : null
+  );
+  const activeGroupComponentMutationBlockReason = useDocumentStore((state) =>
+    state.activeGroupComponentId && state.document
+      ? groupComponentMutationBlockReason(state.document, state.activeGroupComponentId)
+      : null
+  );
   const activeBusinessRuleValidation = useDocumentStore((s) => s.activeBusinessRuleValidation);
   const focusRequestId = useDocumentStore((s) => s.focusRequestId);
   const setActiveRule = useDocumentStore((s) => s.setActiveRule);
@@ -686,14 +732,32 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
   const updateTableCellValue = useDocumentStore((s) => s.updateTableCellValue);
   const markTableCellMissing = useDocumentStore((s) => s.markTableCellMissing);
   const restoreTableCellOriginal = useDocumentStore((s) => s.restoreTableCellOriginal);
+  const verifyGroupComponent = useDocumentStore((s) => s.verifyGroupComponent);
+  const verifyGroupOccurrence = useDocumentStore((s) => s.verifyGroupOccurrence);
+  const activeGroupComponentDraft = useDocumentStore((s) =>
+    s.activeGroupComponentId ? s.groupComponentDrafts[s.activeGroupComponentId] : undefined
+  );
+  const setGroupComponentDraft = useDocumentStore((s) => s.setGroupComponentDraft);
+  const markGroupComponentMissing = useDocumentStore((s) => s.markGroupComponentMissing);
+  const restoreGroupComponentOriginal = useDocumentStore((s) => s.restoreGroupComponentOriginal);
+  const applyTokenSelectionToActiveTarget = useDocumentStore((s) => s.applyTokenSelectionToActiveTarget);
+  const exitGroupContext = useDocumentStore((s) => s.exitGroupContext);
+  const clearTokenSelection = useDocumentStore((s) => s.clearTokenSelection);
+  const groupContext = useDocumentStore((s) => s.groupContext);
+  const tokenSelection = useDocumentStore((s) => s.tokenSelection);
 
   const rowGroupPopupMode = useReviewPreferencesStore((s) => s.rowGroupPopupMode);
   const rowValidationFollowsActiveCell = useReviewPreferencesStore((s) => s.rowValidationFollowsActiveCell);
   const thresholds = useReviewPreferencesStore((s) => s.confidenceThresholds);
+  const document = useMemo(() =>
+    documentId && fields && tables
+      ? ({ documentId, fields, tables, businessRules, reviewProfile } as CanonicalDocument)
+      : null,
+  [businessRules, documentId, fields, reviewProfile, tables]);
 
   const handleSelectRule = useCallback(
     (ruleId: string) => {
-      const rule = document.businessRules?.find((r) => r.id === ruleId);
+      const rule = document?.businessRules?.find((r) => r.id === ruleId);
       if (!rule) {
         setActiveRule(ruleId);
         return;
@@ -709,7 +773,7 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
         setActiveRule(ruleId);
       }
     },
-    [document.businessRules, setActiveRule, setActiveBusinessRuleTarget]
+    [document?.businessRules, setActiveRule, setActiveBusinessRuleTarget]
   );
 
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -722,6 +786,7 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
   const [rowAutoOffsetX, setRowAutoOffsetX] = useState(0);
 
   const target = useMemo<ActiveTarget | null>(() => {
+    if (!document) return null;
     if (activeFieldId) {
       const field = document.fields.find((item) => item.id === activeFieldId);
       if (!field) return null;
@@ -744,6 +809,29 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
         originalDisplayValue: field.originalDisplayValue,
         bbox,
         fieldId: field.id,
+      };
+    }
+
+    if (activeGroupComponentId) {
+      const component = activeGroupComponent;
+      if (!component) return null;
+      return {
+        kind: 'group-component',
+        key: `group-component:${component.id}`,
+        label: activeGroupComponentLabel ?? component.name,
+        type: component.type,
+        value: component.value ?? '',
+        displayValue: component.displayValue,
+        confidence: component.confidence,
+        verified: component.verified,
+        autoVerifiedByBusinessRule: false,
+        isMissing: component.isMissing,
+        originalValue: component.originalValue,
+         originalDisplayValue: component.originalDisplayValue,
+         groupOriginalValue: component.originalGroupState?.value ?? component.originalGroupState?.displayValue,
+         hasGroupOriginalState: !!component.originalGroupState,
+         bbox: bboxForPopover(component.bboxes, currentPage) ?? fallbackPopoverBbox(currentPage),
+        componentId: component.id,
       };
     }
 
@@ -840,9 +928,12 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
       rowIndex: activeCell.rowIndex,
       colIndex: activeCell.colIndex,
     };
-  }, [activeBusinessRuleValidation, activeCell, activeFieldId, currentPage, document, rowGroupPopupMode]);
+  }, [activeBusinessRuleValidation, activeCell, activeFieldId, activeGroupComponent, activeGroupComponentId, activeGroupComponentLabel, currentPage, document, rowGroupPopupMode]);
+  const readOnly = isUiPathReadOnly();
+  const mutationDisabled = readOnly || (target?.kind === 'group-component' && activeGroupComponentMutationBlockReason !== null);
+  const mutationDisabledReason = readOnly ? 'Document is read-only' : activeGroupComponentMutationBlockReason ?? 'Source collection cannot be changed';
 
-  const draftScope = target ? `${document.documentId}:${target.key}` : null;
+  const draftScope = target && document ? `${document.documentId}:${target.key}` : null;
   const [draftState, setDraftState] = useState<DraftState>({ scope: null, values: {} });
   const drafts = draftScope && draftState.scope === draftScope ? draftState.values : {};
   const setDrafts = useCallback(
@@ -909,55 +1000,66 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
 
   const commitValue = useCallback(
     (value: string) => {
-      if (!target || target.kind === 'row') return;
+      if (mutationDisabled || !target || target.kind === 'row') return;
       if (target.kind === 'field') {
         updateFieldValue(target.fieldId, value);
+      } else if (target.kind === 'group-component') {
+        setGroupComponentDraft(target.componentId, value);
       } else {
         updateTableCellValue(target.tableId, target.rowIndex, target.colIndex, value);
       }
     },
-    [target, updateFieldValue, updateTableCellValue]
+    [mutationDisabled, setGroupComponentDraft, target, updateFieldValue, updateTableCellValue]
   );
 
   const commitRowCellValue = useCallback(
     (cell: RowCellTarget, value: string) => {
+      if (mutationDisabled) return;
       updateTableCellValue(cell.tableId, cell.rowIndex, cell.colIndex, value);
     },
-    [updateTableCellValue]
+    [mutationDisabled, updateTableCellValue]
   );
 
   const commitRowContextDrafts = useCallback(() => {
-    if (!target || target.kind !== 'row') return;
+    if (mutationDisabled || !target || target.kind !== 'row') return;
 
     target.contextCells.forEach((cell) => {
       const nextValue = rowInputRefs.current[cell.key]?.value ?? drafts[cell.key] ?? '';
       commitRowCellValue(cell, nextValue);
     });
-  }, [commitRowCellValue, drafts, target]);
+  }, [commitRowCellValue, drafts, mutationDisabled, target]);
 
   const verifyAndAdvance = useCallback(() => {
-    if (!target || target.kind === 'row') return;
+    if (mutationDisabled || !target || target.kind === 'row') return;
     const nextValue = inputRef.current?.value ?? drafts[target.key] ?? '';
-    commitValue(nextValue);
+    if (target.kind !== 'group-component') commitValue(nextValue);
 
-    if (target.kind === 'field') {
-      verifyField(target.fieldId);
-      advanceToNextReviewTarget();
-      return;
-    }
+      if (target.kind === 'field') {
+        verifyField(target.fieldId);
+        advanceToNextReviewTarget();
+        return;
+      }
+
+      if (target.kind === 'group-component') {
+        verifyGroupComponent(target.componentId);
+        advanceToNextReviewTarget();
+        return;
+      }
 
     verifyTableCell(target.tableId, target.rowIndex, target.colIndex);
     advanceToNextReviewTarget();
-  }, [advanceToNextReviewTarget, commitValue, drafts, target, verifyField, verifyTableCell]);
+  }, [advanceToNextReviewTarget, commitValue, drafts, mutationDisabled, target, verifyField, verifyGroupComponent, verifyTableCell]);
 
   const markMissing = useCallback(
     (stayOnItem = false) => {
-      if (!target || target.kind === 'row') return;
+      if (mutationDisabled || !target || target.kind === 'row') return;
 
       setDrafts((current) => ({ ...current, [target.key]: '' }));
 
       if (target.kind === 'field') {
         markFieldMissing(target.fieldId);
+      } else if (target.kind === 'group-component') {
+        markGroupComponentMissing(target.componentId);
       } else {
         markTableCellMissing(target.tableId, target.rowIndex, target.colIndex);
       }
@@ -966,25 +1068,29 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
         advanceToNextReviewTarget();
       }
     },
-    [advanceToNextReviewTarget, markFieldMissing, markTableCellMissing, target]
+    [advanceToNextReviewTarget, markFieldMissing, markGroupComponentMissing, markTableCellMissing, mutationDisabled, target]
   );
 
   const restoreSingleTargetOriginal = useCallback(() => {
-    if (!target || target.kind === 'row') return;
+    if (mutationDisabled || !target || target.kind === 'row') return;
 
-    const nextValue = originalDraftValue(target);
+    const nextValue = target.kind === 'group-component'
+      ? target.groupOriginalValue ?? target.originalValue ?? target.originalDisplayValue ?? ''
+      : originalDraftValue(target);
     setDrafts((current) => ({ ...current, [target.key]: nextValue }));
 
-    if (target.kind === 'field') {
-      restoreFieldOriginal(target.fieldId);
-    } else {
+      if (target.kind === 'field') {
+        restoreFieldOriginal(target.fieldId);
+      } else if (target.kind === 'group-component') {
+        restoreGroupComponentOriginal(target.componentId);
+      } else {
       restoreTableCellOriginal(target.tableId, target.rowIndex, target.colIndex);
     }
-  }, [restoreFieldOriginal, restoreTableCellOriginal, target]);
+  }, [mutationDisabled, restoreFieldOriginal, restoreGroupComponentOriginal, restoreTableCellOriginal, target]);
 
   const restoreRowCellOriginal = useCallback(
     (cell: RowCellTarget | undefined) => {
-      if (!cell) return;
+      if (mutationDisabled || !cell) return;
 
       const nextValue = originalDraftValue(cell);
       setDrafts((current) => ({ ...current, [cell.key]: nextValue }));
@@ -997,12 +1103,12 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
         input.setSelectionRange(input.value.length, input.value.length);
       });
     },
-    [restoreTableCellOriginal]
+    [mutationDisabled, restoreTableCellOriginal]
   );
 
   const verifyRowCellAndAdvance = useCallback(
     (cellIndex: number) => {
-      if (!target || target.kind !== 'row') return;
+      if (mutationDisabled || !target || target.kind !== 'row') return;
 
       const cell = target.cells[cellIndex];
       if (!cell) return;
@@ -1026,11 +1132,11 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
 
       advanceToNextReviewTarget();
     },
-    [advanceToNextReviewTarget, commitRowCellValue, commitRowContextDrafts, drafts, setActiveCell, target, verifyTableCell]
+    [advanceToNextReviewTarget, commitRowCellValue, commitRowContextDrafts, drafts, mutationDisabled, setActiveCell, target, verifyTableCell]
   );
 
   const verifyRowAndAdvance = useCallback(() => {
-    if (!target || target.kind !== 'row') return;
+    if (mutationDisabled || !target || target.kind !== 'row') return;
 
     target.cells.forEach((cell) => {
       const nextValue = rowInputRefs.current[cell.key]?.value ?? drafts[cell.key] ?? '';
@@ -1039,11 +1145,11 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
     });
 
     advanceToNextReviewTarget();
-  }, [advanceToNextReviewTarget, commitRowCellValue, drafts, target, verifyTableCell]);
+  }, [advanceToNextReviewTarget, commitRowCellValue, drafts, mutationDisabled, target, verifyTableCell]);
 
   const markRowCellMissing = useCallback(
     (cellIndex: number, stayOnItem = false) => {
-      if (!target || target.kind !== 'row') return;
+      if (mutationDisabled || !target || target.kind !== 'row') return;
 
       const cell = target.cells[cellIndex];
       if (!cell) return;
@@ -1068,7 +1174,7 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
 
       advanceToNextReviewTarget();
     },
-    [advanceToNextReviewTarget, commitRowContextDrafts, markTableCellMissing, setActiveCell, target]
+    [advanceToNextReviewTarget, commitRowContextDrafts, markTableCellMissing, mutationDisabled, setActiveCell, target]
   );
 
   const resizeValidationTextareas = useCallback(() => {
@@ -1134,7 +1240,8 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
       parentHeight: parentRect.height,
       popoverWidth: popoverRect.width,
       popoverHeight: popoverRect.height,
-      allowHorizontalOverflow: target?.kind === 'field' || target?.kind === 'row',
+      allowHorizontalOverflow:
+        target?.kind === 'field' || target?.kind === 'group-component' || target?.kind === 'row',
     });
 
     if (nextPosition.left !== manualPosition.left || nextPosition.top !== manualPosition.top) {
@@ -1180,11 +1287,13 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
     };
   }, []);
 
-  if (!target || rowGroupPopupMode === 'all-off') return null;
+  if (!document || !target || rowGroupPopupMode === 'all-off') return null;
 
   function closePopover() {
     if (target?.kind === 'field') {
       setActiveField(null);
+    } else if (target?.kind === 'group-component') {
+      exitGroupContext();
     } else {
       setActiveCell(null);
     }
@@ -1203,7 +1312,7 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
 
     const parentRect = parent.getBoundingClientRect();
     const popoverRect = popover.getBoundingClientRect();
-    const allowHorizontalOverflow = target?.kind === 'field' || target?.kind === 'row';
+    const allowHorizontalOverflow = target?.kind === 'field' || target?.kind === 'group-component' || target?.kind === 'row';
     const startPosition = clampDraggedPopoverPosition(
       popoverRect.left - parentRect.left,
       popoverRect.top - parentRect.top,
@@ -1304,6 +1413,28 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
     }
   }
 
+  /** Handles group editor keys locally so the global typing guard cannot duplicate actions. */
+  function handleGroupComponentKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (!target || target.kind !== 'group-component') return;
+
+    if (routeGroupKeyDown(e, {
+      componentId: target.componentId,
+      occurrenceId: groupContext.at(-1)?.occurrenceId ?? null,
+      hasTokenSelection: tokenSelection.tokenIds.length > 0,
+      hasGroupContext: groupContext.length > 0,
+    }, {
+      verifyComponent: () => !mutationDisabled && verifyGroupComponent(target.componentId),
+      verifyOccurrence: (occurrenceId) => !mutationDisabled && verifyGroupOccurrence(occurrenceId),
+      next: advanceToNextReviewTarget,
+      previous: advanceToPrevReviewTarget,
+      clearTokenSelection,
+      exit: exitGroupContext,
+      markMissing: (advance) => markMissing(!advance),
+      restore: restoreSingleTargetOriginal,
+      applyAttribution: () => !mutationDisabled && applyTokenSelectionToActiveTarget(),
+    }) === 'handled') return;
+  }
+
   function handleRowKeyDown(e: KeyboardEvent<HTMLTextAreaElement>, cellIndex: number) {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
       e.preventDefault();
@@ -1341,7 +1472,11 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
     }
   }
 
-  const singleDraft = target.kind !== 'row' ? drafts[target.key] ?? target.value : '';
+  const singleDraft = mutationDisabled
+    ? target.kind === 'row' ? '' : target.value
+    : target.kind === 'group-component'
+      ? activeGroupComponentDraft ?? target.value
+      : target.kind !== 'row' ? drafts[target.key] ?? target.value : '';
   const cardWidth = autosizedSingleCardWidth(target.label, [singleDraft]);
   const singleTextareaTextWidth = Math.max(80, cardWidth - SINGLE_TEXTAREA_CHROME_WIDTH);
   const targetTableId =
@@ -1376,7 +1511,7 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
         Math.min(displayedRuleSummaries.length, 5) * RULE_SUMMARY_ROW_HEIGHT
       : 0;
 
-  if (target.kind === 'field' || target.kind === 'cell') {
+  if (target.kind === 'field' || target.kind === 'cell' || target.kind === 'group-component') {
     const reasons =
       target.kind === 'field'
         ? (() => {
@@ -1428,6 +1563,7 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
         <div
           data-validation-popover-field-label-chip={target.kind === 'field' ? true : undefined}
           data-validation-popover-cell-label-chip={target.kind === 'cell' ? true : undefined}
+          data-validation-popover-group-component-label-chip={target.kind === 'group-component' ? true : undefined}
           className="absolute z-20 flex max-w-[calc(100%-16px)] items-center gap-1.5 rounded-[var(--workspace-radius-sm)] border border-[color:var(--workspace-document-popover-border)] bg-[color:var(--workspace-document-popover-bg)] px-2 py-1 text-[11px] shadow-[var(--workspace-document-popover-shadow)]"
           style={fieldLabelStyle}
           onPointerDown={handlePopoverDragStart}
@@ -1461,6 +1597,7 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
           data-validation-popover
           data-validation-popover-field-editor-bar={target.kind === 'field' ? true : undefined}
           data-validation-popover-cell-editor-bar={target.kind === 'cell' ? true : undefined}
+          data-validation-popover-group-component-editor-bar={target.kind === 'group-component' ? true : undefined}
           className="absolute z-20 max-w-[calc(100%-16px)] rounded-[var(--workspace-radius-md)] border border-[color:var(--workspace-document-popover-border)] bg-[color:var(--workspace-document-popover-bg)] p-2 shadow-[var(--workspace-document-popover-shadow)]"
           style={fieldEditorStyle}
           onPointerDown={handlePopoverDragStart}
@@ -1468,17 +1605,35 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center gap-1.5">
+            {target.kind === 'group-component' && (
+              <label
+                id={`viewer-group-component-input-${target.componentId}-label`}
+                htmlFor={`viewer-group-component-input-${target.componentId}`}
+                className="sr-only"
+              >
+                {target.label}
+              </label>
+            )}
             <textarea
               key={`${document.documentId}:${target.key}`}
+              id={target.kind === 'group-component' ? `viewer-group-component-input-${target.componentId}` : undefined}
+              aria-labelledby={target.kind === 'group-component' ? `viewer-group-component-input-${target.componentId}-label` : undefined}
               ref={inputRef}
               rows={1}
               value={singleDraft}
+              readOnly={mutationDisabled}
+              title={mutationDisabled ? mutationDisabledReason : undefined}
               onChange={(e) => {
+                if (mutationDisabled) return;
                 const nextValue = e.target.value;
                 setDrafts((current) => ({ ...current, [target.key]: nextValue }));
-                commitValue(nextValue);
+                if (target.kind === 'group-component') {
+                  setGroupComponentDraft(target.componentId, nextValue);
+                } else {
+                  commitValue(nextValue);
+                }
               }}
-              onKeyDown={handleKeyDown}
+              onKeyDown={target.kind === 'group-component' ? handleGroupComponentKeyDown : handleKeyDown}
               placeholder={target.isMissing ? '(missing)' : ''}
               style={{
                 ...textareaSizeStyle(singleDraft, singleTextareaTextWidth),
@@ -1490,6 +1645,8 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
             />
             <button
               type="button"
+              disabled={mutationDisabled}
+               aria-label={`Mark ${target.label} missing`}
               onMouseDown={(e) => {
                 e.preventDefault();
                 markMissing(e.shiftKey);
@@ -1500,12 +1657,14 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
                   ? 'border-[color:var(--workspace-border)] text-[var(--workspace-text-dim)]'
                   : 'border-[color:var(--workspace-warning-border)] text-[var(--workspace-warning-text)] hover:bg-[var(--workspace-warning-soft)]'
               )}
-              title="Shift+M to mark missing and advance."
+              title={mutationDisabled ? mutationDisabledReason : 'Shift+M to mark missing and advance.'}
             >
               <Ban size={14} />
             </button>
             <button
               type="button"
+              disabled={mutationDisabled}
+               aria-label={`Verify ${target.label} and advance`}
               onMouseDown={(e) => {
                 e.preventDefault();
                 verifyAndAdvance();
@@ -1517,7 +1676,7 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
                   ? 'border-[color:var(--workspace-success-border)] bg-[var(--workspace-success-soft)] text-[var(--workspace-success-text)]'
                   : 'border-[color:var(--workspace-border)] text-[var(--workspace-text-dim)] hover:bg-[var(--workspace-success-soft)] hover:text-[var(--workspace-success-text)]'
               )}
-              title={targetRuleBadges.length > 0 ? undefined : 'Verify and advance'}
+              title={mutationDisabled ? mutationDisabledReason : targetRuleBadges.length > 0 ? undefined : 'Verify and advance'}
             >
               <StatusBadge
                 verified={target.verified}
@@ -1528,6 +1687,36 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
                 size={14}
               />
             </button>
+            {target.kind === 'group-component' && (
+              <>
+                <button
+                  type="button"
+                  disabled={mutationDisabled || !target.hasGroupOriginalState}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    restoreSingleTargetOriginal();
+                  }}
+                  className="review-button review-button-quiet px-2 text-[10px] disabled:cursor-not-allowed disabled:opacity-50"
+                  title={mutationDisabled ? mutationDisabledReason : 'Restore original group component state'}
+                   aria-label={`Restore ${target.label} to its original state`}
+                >
+                  Restore
+                </button>
+                <button
+                  type="button"
+                  disabled={mutationDisabled || tokenSelection.tokenIds.length === 0}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    applyTokenSelectionToActiveTarget();
+                  }}
+                  className="review-button review-button-quiet px-2 text-[10px] disabled:cursor-not-allowed disabled:opacity-50"
+                  title={mutationDisabled ? mutationDisabledReason : 'Apply selected tokens to this group component'}
+                   aria-label={`Apply selected tokens to ${target.label}`}
+                >
+                  Apply selected tokens
+                </button>
+              </>
+            )}
           </div>
           <RuleSummaryList summaries={displayedRuleSummaries} onSelectRule={handleSelectRule} />
         </div>
@@ -1592,12 +1781,14 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
           )}
           <button
             type="button"
+            disabled={mutationDisabled}
+            aria-label={`Verify ${target.label}`}
             onMouseDown={(e) => {
               e.preventDefault();
               verifyRowAndAdvance();
             }}
             className="ml-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border border-[color:var(--workspace-success-border)] text-[var(--workspace-success-text)] transition-colors hover:bg-[var(--workspace-success-soft)]"
-            title="Verify entire row (Shift+Enter)"
+            title={mutationDisabled ? mutationDisabledReason : 'Verify entire row (Shift+Enter)'}
           >
             <CheckCheck size={11} />
           </button>
@@ -1628,7 +1819,7 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
           >
             {rowStripCells.map(({ cell, cellIndex }) => {
               const isActive = cell.colIndex === activeCell?.colIndex;
-              const draft = drafts[cell.key] ?? cell.value;
+              const draft = mutationDisabled ? cell.value : drafts[cell.key] ?? cell.value;
               const useCompactMissing = cell.isMissing && !draft.trim() && !isActive;
               const cellRuleBadges = businessRuleBadgesForCellTarget(
                 document,
@@ -1676,6 +1867,8 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
                       }}
                       rows={1}
                       value={draft}
+                      readOnly={mutationDisabled}
+                      title={mutationDisabled ? mutationDisabledReason : undefined}
                       onFocus={() => {
                         if (
                           activeCell?.tableId !== cell.tableId ||
@@ -1690,6 +1883,7 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
                         }
                       }}
                       onChange={(e) => {
+                        if (mutationDisabled) return;
                         const nextValue = e.target.value;
                         setDrafts((current) => ({ ...current, [cell.key]: nextValue }));
                         commitRowCellValue(cell, nextValue);
@@ -1712,6 +1906,8 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
                     />
                     <button
                       type="button"
+                      disabled={mutationDisabled}
+                       aria-label={`Mark ${cell.label} missing`}
                       onMouseDown={(e) => {
                         e.preventDefault();
                         markRowCellMissing(cellIndex, e.shiftKey);
@@ -1722,12 +1918,14 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
                           ? 'border-[color:var(--workspace-border)] text-[var(--workspace-text-dim)]'
                           : 'border-[color:var(--workspace-warning-border)] text-[var(--workspace-warning-text)] hover:bg-[var(--workspace-warning-soft)]'
                       )}
-                      title="Shift+M to mark missing and advance."
+                      title={mutationDisabled ? mutationDisabledReason : 'Shift+M to mark missing and advance.'}
                     >
                       <Ban size={12} />
                     </button>
                     <button
                       type="button"
+                      disabled={mutationDisabled}
+                       aria-label={`Verify ${cell.label} and advance`}
                       onMouseDown={(e) => {
                         e.preventDefault();
                         verifyRowCellAndAdvance(cellIndex);
@@ -1739,7 +1937,7 @@ export default function ValidationPopover({ document, currentPage }: ValidationP
                           ? 'border-[color:var(--workspace-success-border)] bg-[var(--workspace-success-soft)] text-[var(--workspace-success-text)]'
                           : 'border-[color:var(--workspace-border)] text-[var(--workspace-text-dim)] hover:bg-[var(--workspace-success-soft)] hover:text-[var(--workspace-success-text)]'
                       )}
-                      title={cellRuleBadges.length > 0 ? undefined : 'Verify and advance'}
+                      title={mutationDisabled ? mutationDisabledReason : cellRuleBadges.length > 0 ? undefined : 'Verify and advance'}
                     >
                       <StatusBadge
                         verified={cell.verified}
