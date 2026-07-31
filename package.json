@@ -1,5 +1,5 @@
 {
-  "name": "mm-doc-validator",
+  "name": "loopdoc-validation",
   "version": "0.1.5",
   "private": true,
   "scripts": {
@@ -9,7 +9,7 @@
     "start": "next start",
     "lint": "next lint",
     "test": "find src scripts -name '*.test.mjs' -print0 | xargs -0 node --test --test-concurrency=1",
-    "uipath:pack": "npm run build && uip codedapp pack out -n mmdocvalidator -v 0.1.5 --description \"MM Doc Validator\"",
+    "uipath:pack": "npm run build && uip codedapp pack out -n loopdocvalidation -v 0.1.5 --description \"LoopDoc Validation\"",
     "uipath:publish:action": "uip codedapp publish -t Action",
     "uipath:proxy": "node scripts/uipath-local-proxy.mjs"
   },

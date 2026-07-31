@@ -445,13 +445,13 @@ export default function ReviewPage() {
             onClick={handleBackToQueue}
             disabled={isUiPathMode}
             className="flex items-center gap-2.5 rounded-md px-1 py-1 text-left transition-colors hover:bg-[var(--workspace-topbar-button-hover-bg)] disabled:cursor-default disabled:hover:bg-transparent"
-            title={isUiPathMode ? 'MM Doc Validator' : 'Back to queue'}
+            title={isUiPathMode ? 'LoopDoc Validation' : 'Back to queue'}
           >
             <span className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--workspace-brand)] text-[var(--workspace-brand-contrast)]">
               <LayoutList size={14} />
             </span>
             <span className="truncate text-[16px] font-semibold tracking-tight text-[var(--workspace-topbar-text)]">
-              MM Doc Validator
+              LoopDoc Validation
             </span>
           </button>
 
@@ -590,7 +590,7 @@ export default function ReviewPage() {
                   Do you want to auto-confirm items that aren't validated?
                 </h2>
                 <p className="mt-1 text-sm leading-5 text-[var(--workspace-text-muted)]">
-                  MM Doc Validator found {pluralize(unconfirmedSubmitCount, 'unconfirmed item')}. Choosing yes marks the
+                  LoopDoc Validation found {pluralize(unconfirmedSubmitCount, 'unconfirmed item')}. Choosing yes marks the
                   current {indexingEnabled ? 'index codes, fields, and table values' : 'fields and table values'} as validated and submits the review.
                 </p>
               </div>
