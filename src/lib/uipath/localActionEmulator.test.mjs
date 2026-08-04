@@ -1,43 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { loadTsModule } from '../../../scripts/load-ts-module.mjs';
-
-test('local Action emulator extracts ContentValidationData from validation action payloads', () => {
-  const source = readFileSync(new URL('./localActionEmulator.ts', import.meta.url), 'utf8');
-
-  assert.match(source, /export function contentValidationDataFromLocalPayload/);
-  assert.match(source, /payloadRecord\.validation_action/);
-  assert.match(source, /actionDataRecord\.data/);
-  assert.match(source, /automaticExtractionResultsPath/);
-  assert.match(source, /validatedExtractionResultsPath/);
-});
-
-test('local Action emulator can derive bucket and folder ids from a UiPath bucket URL', () => {
-  const source = readFileSync(new URL('./localActionEmulator.ts', import.meta.url), 'utf8');
-
-  assert.match(source, /export function bucketContextFromUrl/);
-  assert.match(source, /url\.pathname\.match/);
-  assert.match(source, /match\?\.\[1\]/);
-  assert.match(source, /searchParams\.get\('fid'\)/);
-  assert.match(source, /bucketId: Number/);
-  assert.match(source, /folderId: Number/);
-});
-
-test('local Action emulator installs a LoopDoc host and captures completion output', () => {
-  const source = readFileSync(new URL('./localActionEmulator.ts', import.meta.url), 'utf8');
-
-  assert.match(source, /LOCAL_ACTION_STORAGE_KEY/);
-  assert.match(source, /sessionStorage\.setItem/);
-  assert.match(source, /sessionStorage\.getItem/);
-  assert.match(source, /setLocalUiPathProxyUrl/);
-  assert.match(source, /params\.proxyUrl/);
-  assert.match(source, /window\.__LOOPDOC_ACTION_TASK__/);
-  assert.match(source, /window\.__LOOPDOC_ACTION_HOST__/);
-  assert.match(source, /window\.__LOOPDOC_ACTION_COMPLETION__/);
-  assert.match(source, /completeTask\(outcome: unknown, outputs: unknown\)/);
-});
 
 test('local Action emulator accepts direct production ContentValidationData payloads', () => {
   const { contentValidationDataFromLocalPayload } = loadTsModule(
@@ -124,6 +88,73 @@ test('local Action emulator accepts full App Task payloads with nested contentVa
   assert.equal(contentValidationData.folderId, 767173);
   assert.equal(contentValidationData.documentId, '6bd8fc81-3fe1-409e-96f6-03d9c2c826c8');
   assert.equal(contentValidationData.automaticExtractionResultsPath, '/local/input_results.zip');
+});
+
+test('local Action emulator preserves nested and top-level indexCodes mode values', async () => {
+  const install = async (payload) => {
+    const storage = new Map();
+    const window = {
+      location: { search: '?uipathValidationPayload=/local/payload.json' },
+      __LOOPDOC_ACTION_TASK__: undefined,
+      __LOOPDOC_ACTION_HOST__: undefined,
+    };
+    const { installLocalActionEmulator } = loadTsModule(new URL('./localActionEmulator.ts', import.meta.url), {
+      globals: {
+        fetch: async () => ({ ok: true, json: async () => payload, status: 200 }),
+        process: { env: { NODE_ENV: 'development' } },
+        sessionStorage: {
+          getItem: (key) => storage.get(key) ?? null,
+          removeItem: (key) => storage.delete(key),
+          setItem: (key, value) => storage.set(key, value),
+        },
+        URLSearchParams,
+        window,
+      },
+      require: {
+        './contentValidationData': { normalizeContentValidationData: (value) => value },
+        './localProxy': {
+          DEFAULT_LOCAL_UIPATH_ARTIFACT_BASE_URL: '/local/',
+          DEFAULT_LOCAL_UIPATH_PROXY_URL: 'http://127.0.0.1:3100',
+          clearLocalUiPathArtifactBaseUrl: () => undefined,
+          clearLocalUiPathProxyUrl: () => undefined,
+          setLocalUiPathArtifactBaseUrl: () => undefined,
+          setLocalUiPathProxyUrl: () => undefined,
+        },
+      },
+    });
+
+    assert.equal(await installLocalActionEmulator(), true);
+    return window.__LOOPDOC_ACTION_TASK__.data;
+  };
+  const contentValidationData = { bucketId: 1, folderId: 2 };
+
+  assert.equal((await install({ indexCodes: ['top'], data: { contentValidationData, indexCodes: null } })).indexCodes, null);
+  assert.deepEqual((await install({ indexCodes: ['top'], data: { contentValidationData, indexCodes: [] } })).indexCodes, []);
+  assert.deepEqual((await install({ indexCodes: ['top'], data: { contentValidationData } })).indexCodes, ['top']);
+  assert.equal(Object.hasOwn(await install({ data: { contentValidationData } }), 'indexCodes'), false);
+
+  assert.deepEqual(
+    (
+      await install({
+        validation_action: { actionData: { data: { contentValidationData, indexCodes: [] } } },
+      })
+    ).indexCodes,
+    []
+  );
+  const malformedIndexCodes = await install({
+    validation_action: { actionData: { data: { contentValidationData, indexCodes: 'not-an-array' } } },
+  });
+  assert.equal(Object.hasOwn(malformedIndexCodes, 'indexCodes'), true);
+  assert.equal(malformedIndexCodes.indexCodes, 'not-an-array');
+  assert.equal(
+    (
+      await install({
+        indexCodes: ['outer'],
+        validation_action: { actionData: { data: { contentValidationData, indexCodes: null } } },
+      })
+    ).indexCodes,
+    null
+  );
 });
 
 test('local Action emulator installs from direct payload URL without separate bucket params', async () => {

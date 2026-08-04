@@ -166,6 +166,7 @@ export default function ReviewPage() {
     if (!document) {
       return {
         reviewQueueTotal: 0,
+        unconfirmedIndexCount: 0,
         unconfirmedFieldCount: 0,
         unconfirmedCellCount: 0,
         unconfirmedSubmitCount: 0,
@@ -195,6 +196,8 @@ export default function ReviewPage() {
           )
       )
     );
+    const indexEntries = document.indexing === undefined ? [] : document.indexing.entries;
+    const unconfirmedIndexCount = indexEntries.filter((entry) => !entry.verified).length;
     const allReviewableFields = document.fields.filter(
       (field) => field.isMissing || confidenceLevel(field.confidence, thresholds) !== 'high'
     );
@@ -209,6 +212,7 @@ export default function ReviewPage() {
       (component) => component.isMissing || confidenceLevel(component.confidence, thresholds) !== 'high'
     );
     const verifiedReviewableCount =
+      indexEntries.filter((entry) => entry.verified).length +
       allReviewableFields.filter((field) => field.verified).length +
       allReviewableGroupComponents.filter((component) => component.verified).length +
       allReviewableCells.filter(({ cell }) => cell.verified).length;
@@ -222,11 +226,12 @@ export default function ReviewPage() {
       0
     );
     return {
-      reviewQueueTotal: reviewQueueFields.length + reviewQueueGroupComponents.length + reviewQueueCells.length,
+      reviewQueueTotal: unconfirmedIndexCount + reviewQueueFields.length + reviewQueueGroupComponents.length + reviewQueueCells.length,
+      unconfirmedIndexCount,
       unconfirmedFieldCount,
       unconfirmedCellCount,
-      unconfirmedSubmitCount: unconfirmedFieldCount + groupComponents.filter((component) => !component.verified).length + unconfirmedCellCount,
-      totalReviewable: allReviewableFields.length + allReviewableGroupComponents.length + allReviewableCells.length,
+      unconfirmedSubmitCount: unconfirmedIndexCount + unconfirmedFieldCount + groupComponents.filter((component) => !component.verified).length + unconfirmedCellCount,
+      totalReviewable: indexEntries.length + allReviewableFields.length + allReviewableGroupComponents.length + allReviewableCells.length,
       verifiedReviewableCount,
     };
   }, [document, thresholds]);
@@ -273,9 +278,11 @@ export default function ReviewPage() {
   const reviewableTasks = isUiPathMode ? [] : tasks.filter((t) => t.status !== 'completed');
   const activeIndex = reviewableTasks.findIndex((t) => t.id === activeTaskId);
   const hasTables = document.tables.length > 0;
+  const indexingEnabled = document.indexing !== undefined;
   const warnings = document.warnings ?? [];
   const {
     reviewQueueTotal,
+    unconfirmedIndexCount,
     unconfirmedFieldCount,
     unconfirmedCellCount,
     unconfirmedSubmitCount,
@@ -343,7 +350,8 @@ export default function ReviewPage() {
     if (submitted || uiPathSubmitting || uiPathReadOnly) return;
     const currentDocument = useDocumentStore.getState().document;
     const currentUnconfirmedSubmitCount = currentDocument
-      ? currentDocument.fields.filter((field) => !field.verified).length +
+      ? (currentDocument.indexing === undefined ? [] : currentDocument.indexing.entries).filter((entry) => !entry.verified).length +
+        currentDocument.fields.filter((field) => !field.verified).length +
         (currentDocument.fieldGroups ?? [])
           .flatMap((group) => group.occurrences.flatMap(groupDescendantComponents))
           .filter((component) => canMutateGroupComponent(currentDocument, component.id))
@@ -437,13 +445,13 @@ export default function ReviewPage() {
             onClick={handleBackToQueue}
             disabled={isUiPathMode}
             className="flex items-center gap-2.5 rounded-md px-1 py-1 text-left transition-colors hover:bg-[var(--workspace-topbar-button-hover-bg)] disabled:cursor-default disabled:hover:bg-transparent"
-            title={isUiPathMode ? 'LoopDoc' : 'Back to queue'}
+            title={isUiPathMode ? 'LoopDoc Validation' : 'Back to queue'}
           >
             <span className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--workspace-brand)] text-[var(--workspace-brand-contrast)]">
               <LayoutList size={14} />
             </span>
             <span className="truncate text-[16px] font-semibold tracking-tight text-[var(--workspace-topbar-text)]">
-              LoopDoc
+              LoopDoc Validation
             </span>
           </button>
 
@@ -579,15 +587,21 @@ export default function ReviewPage() {
               </div>
               <div>
                 <h2 id="auto-confirm-submit-title" className="text-base font-semibold text-[var(--workspace-text)]">
-                  Do you want to auto-confirm fields that aren't validated?
+                  Do you want to auto-confirm items that aren't validated?
                 </h2>
                 <p className="mt-1 text-sm leading-5 text-[var(--workspace-text-muted)]">
-                  LoopDoc found {pluralize(unconfirmedSubmitCount, 'unconfirmed value')}. Choosing yes marks the
-                  current values as validated and submits the review.
+                  LoopDoc Validation found {pluralize(unconfirmedSubmitCount, 'unconfirmed item')}. Choosing yes marks the
+                  current {indexingEnabled ? 'index codes, fields, and table values' : 'fields and table values'} as validated and submits the review.
                 </p>
               </div>
             </div>
             <div className="mb-5 grid grid-cols-2 gap-2 text-xs">
+              {indexingEnabled && (
+                <div className="rounded-md border border-[color:var(--workspace-border)] bg-[var(--workspace-panel-muted)] px-3 py-2">
+                  <div className="text-[var(--workspace-text-muted)]">Index codes</div>
+                  <div className="mt-1 font-mono text-lg text-[var(--workspace-text)]">{unconfirmedIndexCount}</div>
+                </div>
+              )}
               <div className="rounded-md border border-[color:var(--workspace-border)] bg-[var(--workspace-panel-muted)] px-3 py-2">
                 <div className="text-[var(--workspace-text-muted)]">Fields</div>
                 <div className="mt-1 font-mono text-lg text-[var(--workspace-text)]">{unconfirmedFieldCount}</div>

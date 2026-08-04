@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware';
 import { detectAndNormalize } from '@/lib/adapters/registry';
 import { prepareDocumentForReview } from '@/lib/documentPreparation';
 import { applyTableColumnNameOverrides } from '@/lib/tableColumnPreferences';
+import { parsePredictedIndexCodes } from '@/lib/indexing/state';
 import { useReviewPreferencesStore } from './useReviewPreferencesStore';
 import type { CanonicalDocument } from '@/types/canonical';
 
@@ -73,6 +74,14 @@ function makeId(): string {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 }
 
+function topLevelIndexCodes(raw: unknown): unknown {
+  return raw &&
+    typeof raw === 'object' &&
+    Object.prototype.hasOwnProperty.call(raw, 'indexCodes')
+    ? (raw as { indexCodes?: unknown }).indexCodes
+    : undefined;
+}
+
 export const useQueueStore = create<QueueStore>()(
   persist(
     (set, get) => ({
@@ -90,8 +99,12 @@ export const useQueueStore = create<QueueStore>()(
         const columnNames = preferences.tableColumnNames;
         const newTasks: QueueTask[] = rawJsonList.map((raw, index) => {
           const { vendorId, vendorName, document } = detectAndNormalize(raw);
+          const indexing = parsePredictedIndexCodes(topLevelIndexCodes(raw));
           const documentState = prepareDocumentForReview(
-            applyTableColumnNameOverrides(document, columnNames),
+            {
+              ...applyTableColumnNameOverrides(document, columnNames),
+              ...(indexing === undefined ? {} : { indexing }),
+            },
             {
               autoConfirmPassedRuleValues: preferences.autoConfirmPassedRuleValues,
             }

@@ -36,6 +36,30 @@ function moduleDependencies(store, fieldGroups, groupKeyboard, reviewPreferences
     './useReviewPreferencesStore': { useReviewPreferencesStore: reviewPreferences },
     '@/lib/fieldGroups': fieldGroups,
     '@/lib/groupKeyboard': groupKeyboard,
+    '@/lib/indexing/state': {
+      addManualIndexEntry(indexing, parent, child) {
+        return { ...indexing, entries: [...indexing.entries, { id: parent, code: child ? `${parent} > ${child}` : parent, verified: true, source: 'manual' }] };
+      },
+      confirmIndexEntries(indexing) {
+        return { ...indexing, entries: indexing.entries.map((entry) => ({ ...entry, verified: true })) };
+      },
+      emptyIndexingState() { return { entries: [], warnings: [] }; },
+      ensureIndexingState(indexing) { return indexing ?? { entries: [], warnings: [] }; },
+      indexWarningCount(indexing) { return (indexing?.warnings.length ?? 0) + (indexing?.entries.filter((entry) => entry.warning).length ?? 0); },
+      parsePredictedIndexCodes(indexCodes) {
+        return Array.isArray(indexCodes)
+          ? { entries: [], warnings: [] }
+          : { entries: [], warnings: ['indexCodes must be a string array.'] };
+      },
+      removeIndexEntry(indexing, entryId) {
+        return { ...indexing, entries: indexing.entries.filter((entry) => entry.id !== entryId) };
+      },
+      sortedFinalIndexCodes(indexing) { return indexing.entries.map((entry) => entry.code); },
+      sortIndexEntriesForUi(entries) { return [...entries]; },
+      verifyIndexEntry(indexing, entryId) {
+        return { ...indexing, entries: indexing.entries.map((entry) => entry.id === entryId ? { ...entry, verified: true } : entry) };
+      },
+    },
     '@/lib/utils': utils,
     '@/lib/adapters/registry': { detectAndNormalize() { throw new Error('not used'); } },
     '@/lib/tableColumnPreferences': { applyTableColumnNameOverrides: (document) => document },
@@ -109,6 +133,19 @@ export function createPanelHarness(preferenceOverrides = {}, { readOnly = false 
     field.name,
     React.createElement('input', { id: `scalar-${field.id}`, value: field.value ?? '', readOnly: true })
   );
+  const IndexingPanel = loadTsModule(new URL('./IndexingPanel.tsx', import.meta.url), {
+    globals,
+    require: moduleDependencies(store, fieldGroups, groupKeyboard, reviewPreferences, {
+      'lucide-react': { AlertTriangle: () => null, Check: () => null, Plus: () => null, Trash2: () => null },
+      '@/lib/indexing/catalog': {
+        INDEX_PARENT_CODES: [],
+        childrenForParent: () => [],
+        matchCatalogCode: () => false,
+        normalizeIndexCodeForMatching: (code) => code,
+      },
+      '@/lib/indexing/state': { sortIndexEntriesForUi: (entries) => entries },
+    }, readOnly),
+  }).default;
   const panel = loadTsModule(new URL('./ExtractionPanel.tsx', import.meta.url), {
     globals,
     require: moduleDependencies(store, fieldGroups, groupKeyboard, reviewPreferences, {
@@ -117,6 +154,7 @@ export function createPanelHarness(preferenceOverrides = {}, { readOnly = false 
       './BusinessRulesPanel': { __esModule: true, default: () => React.createElement('div', null, 'Business rules') },
       './FieldGroupList': { __esModule: true, default: list },
       './FieldGroupEditor': { __esModule: true, default: editor },
+      './IndexingPanel': { __esModule: true, default: IndexingPanel },
     }, readOnly),
   }).default;
 
@@ -125,6 +163,7 @@ export function createPanelHarness(preferenceOverrides = {}, { readOnly = false 
     FieldGroupEditor: editor,
     FieldGroupList: list,
     ExtractionPanel: panel,
+    IndexingPanel,
     store,
     window,
     initialState: store.getState(),

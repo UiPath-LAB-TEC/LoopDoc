@@ -18,6 +18,7 @@ export function useKeyboardShortcuts() {
   const activeRuleId = useDocumentStore((s) => s.activeRuleId);
   const activeFieldId = useDocumentStore((s) => s.activeFieldId);
   const activeCell = useDocumentStore((s) => s.activeCell);
+  const activeIndexEntryId = useDocumentStore((s) => s.activeIndexEntryId);
   const activeGroupComponentId = useDocumentStore((s) => s.activeGroupComponentId);
   const groupContext = useDocumentStore((s) => s.groupContext);
   const currentPage = useDocumentStore((s) => s.currentPage);
@@ -27,9 +28,12 @@ export function useKeyboardShortcuts() {
   const setActiveRule = useDocumentStore((s) => s.setActiveRule);
   const setActiveField = useDocumentStore((s) => s.setActiveField);
   const setActiveCell = useDocumentStore((s) => s.setActiveCell);
+  const setActiveIndexEntry = useDocumentStore((s) => s.setActiveIndexEntry);
   const setCurrentPage = useDocumentStore((s) => s.setCurrentPage);
   const setShowOnlyLowConfidence = useDocumentStore((s) => s.setShowOnlyLowConfidence);
   const acknowledgeBusinessRule = useDocumentStore((s) => s.acknowledgeBusinessRule);
+  const verifyIndexEntry = useDocumentStore((s) => s.verifyIndexEntry);
+  const removeIndexEntry = useDocumentStore((s) => s.removeIndexEntry);
   const verifyField = useDocumentStore((s) => s.verifyField);
   const markFieldMissing = useDocumentStore((s) => s.markFieldMissing);
   const restoreFieldOriginal = useDocumentStore((s) => s.restoreFieldOriginal);
@@ -51,6 +55,7 @@ export function useKeyboardShortcuts() {
     function onKeyDown(e: KeyboardEvent) {
       if (!document) return;
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') return;
+      const indexingEnabled = document.indexing !== undefined;
 
       const pageCount = document.pageCount ?? 1;
       const hasTokenSelection = tokenSelection.tokenIds.length > 0 || Boolean(tokenSelection.bbox);
@@ -92,6 +97,7 @@ export function useKeyboardShortcuts() {
         setActiveRule(null);
         setActiveField(null);
         setActiveCell(null);
+        setActiveIndexEntry(null);
         return;
       }
 
@@ -149,8 +155,12 @@ export function useKeyboardShortcuts() {
           break;
 
         case 'Enter':
+          if (e.metaKey || e.ctrlKey) return;
           e.preventDefault();
-          if (activeRuleId) {
+          if (indexingEnabled && activeIndexEntryId && !e.shiftKey) {
+            verifyIndexEntry(activeIndexEntryId);
+            advanceToNextReviewTarget();
+          } else if (activeRuleId) {
             acknowledgeBusinessRule(activeRuleId);
             advanceToNextReviewTarget();
           } else if (activeFieldId) {
@@ -163,6 +173,14 @@ export function useKeyboardShortcuts() {
               verifyTableCell(activeCell.tableId, activeCell.rowIndex, activeCell.colIndex);
             }
             advanceToNextReviewTarget();
+          }
+          break;
+
+        case 'Delete':
+        case 'Backspace':
+          if (indexingEnabled && activeIndexEntryId) {
+            e.preventDefault();
+            removeIndexEntry(activeIndexEntryId);
           }
           break;
 
@@ -204,6 +222,7 @@ export function useKeyboardShortcuts() {
     activeRuleId,
     activeFieldId,
     activeCell,
+    activeIndexEntryId,
     activeGroupComponentId,
     groupContext,
     currentPage,
@@ -212,9 +231,12 @@ export function useKeyboardShortcuts() {
     setActiveRule,
     setActiveField,
     setActiveCell,
+    setActiveIndexEntry,
     setCurrentPage,
     setShowOnlyLowConfidence,
     acknowledgeBusinessRule,
+    verifyIndexEntry,
+    removeIndexEntry,
     verifyField,
     markFieldMissing,
     restoreFieldOriginal,

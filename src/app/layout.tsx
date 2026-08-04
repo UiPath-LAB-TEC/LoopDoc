@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'LoopDoc — HITL Document Review',
+  title: 'LoopDoc Validation - HITL Document Review',
   description: 'Human-in-the-loop interface for intelligent document processing',
   icons: { icon: './favicon.svg' },
 };

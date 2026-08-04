@@ -6,6 +6,15 @@
         "type": "object",
         "required": true,
         "description": "UiPath Document Understanding ContentValidationData payload."
+      },
+      "indexCodes": {
+        "type": "array",
+        "nullable": true,
+        "required": false,
+        "items": {
+          "type": "string"
+        },
+        "description": "Predicted document-level index codes requiring validation."
       }
     }
   },
@@ -16,6 +25,15 @@
         "type": "string",
         "required": true,
         "description": "Reviewed document identifier."
+      },
+      "indexCodes": {
+        "type": "array",
+        "nullable": true,
+        "required": true,
+        "items": {
+          "type": "string"
+        },
+        "description": "Reviewed document-level index codes, or null when indexing is disabled."
       },
       "validatedExtractionResultsPath": {
         "type": "string",

@@ -105,15 +105,11 @@ declare global {
 }
 
 /**
- * Creates or returns the initialized UiPath SDK instance.
+ * Creates or returns the UiPath SDK instance backed by the Action Center session.
  */
 export async function getUiPathSdk(): Promise<UiPath> {
   if (!sdkPromise) {
-    sdkPromise = (async () => {
-      const sdk = new UiPath();
-      await sdk.initialize();
-      return sdk;
-    })();
+    sdkPromise = Promise.resolve(new UiPath());
   }
 
   return sdkPromise;

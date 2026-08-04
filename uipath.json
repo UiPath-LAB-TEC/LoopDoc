@@ -1,0 +1,8 @@
+{
+  "scope": "OR.Buckets OR.Tasks",
+  "clientId": "6725ec48-4d5d-4145-b8ca-eed7ea6d0933",
+  "orgName": "growthuipath",
+  "tenantName": "UStenant",
+  "baseUrl": "https://api.uipath.com",
+  "redirectUri": "https://cloud.uipath.com/growthuipath/UStenant/actions_"
+}

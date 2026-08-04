@@ -114,6 +114,7 @@ function loadStore({
   order = [],
   upload = async () => '/validated/output.zip',
   complete = async () => undefined,
+  validatedOutput = { indexCodes: null, summary: { fieldsReviewed: 1 } },
   sourceExtractionResult = { ResultsDocument: { source: 'raw' } },
   extractionResultCasing = 'pascal',
 } = {}) {
@@ -122,7 +123,7 @@ function loadStore({
     getState: () => ({
       document,
       commitAllGroupComponentDrafts: () => order.push('commit-drafts'),
-      buildValidatedOutput: () => JSON.stringify({ summary: { fieldsReviewed: 1 } }),
+      buildValidatedOutput: () => JSON.stringify(validatedOutput),
       clearMedia: () => undefined,
       loadCanonicalDocument: () => undefined,
       setMedia: () => undefined,
@@ -198,12 +199,19 @@ function loadStore({
   return module.useUiPathValidationStore;
 }
 
-test('UiPath validation store activation retains raw source and passes its profile to normalization', async () => {
+test('UiPath validation store activation forwards indexCodes ownership and retains raw source', async () => {
   const rawSource = { ResultsDocument: { preserved: 'PascalCase source' } };
   const sdkView = { resultsDocument: { normalized: 'camelCase view' } };
   const canonicalDocument = { documentId: 'doc-activation', pageCount: 1, warnings: [] };
   const normalizationCalls = [];
   const loads = [];
+  const indexCodeInputs = [
+    { inputs: {}, expectedOptions: {} },
+    { inputs: { indexCodes: null }, expectedOptions: { indexCodes: null } },
+    { inputs: { indexCodes: [] }, expectedOptions: { indexCodes: [] } },
+    { inputs: { indexCodes: 'not-an-array' }, expectedOptions: { indexCodes: 'not-an-array' } },
+  ];
+  let activation = 0;
   const artifacts = {
     extractionResult: sdkView,
     sourceExtractionResult: rawSource,
@@ -250,7 +258,12 @@ test('UiPath validation store activation retains raw source and passes its profi
       '@/lib/adapters/uipath': { toValidatedExtractionResult: () => ({}) },
       '@/lib/uipath/actionRuntime': {
         detectActionRuntime: () => true,
-        loadActionTask: async () => ({ id: 7, readOnly: false, inputs: {}, contentValidationData: { bucketId: 1, folderId: 2 } }),
+        loadActionTask: async () => ({
+          id: 7,
+          readOnly: false,
+          inputs: indexCodeInputs[activation++].inputs,
+          contentValidationData: { bucketId: 1, folderId: 2 },
+        }),
         completeActionTask: async () => undefined,
       },
       '@/lib/uipath/contentValidationData': { assertContentValidationData: (value) => value },
@@ -264,13 +277,19 @@ test('UiPath validation store activation retains raw source and passes its profi
     },
   });
 
-  assert.equal(await module.useUiPathValidationStore.getState().activateUiPathTask(), true);
-  assert.deepEqual(plain(normalizationCalls), [[sdkView, {
+  for (let index = 0; index < indexCodeInputs.length; index += 1) {
+    assert.equal(await module.useUiPathValidationStore.getState().activateUiPathTask(), true);
+  }
+  assert.deepEqual(plain(normalizationCalls), indexCodeInputs.map(() => [sdkView, {
     taxonomy: artifacts.taxonomy,
     sourceExtractionResult: rawSource,
     sourceCasing: 'pascal',
-  }]]);
+  }]));
   assert.equal(loads[0][1].rawJson, rawSource);
+  for (const [index, { expectedOptions }] of indexCodeInputs.entries()) {
+    assert.equal(Object.hasOwn(loads[index][2], 'indexCodes'), Object.hasOwn(expectedOptions, 'indexCodes'));
+    assert.deepEqual(plain(loads[index][2]), expectedOptions);
+  }
   assert.equal(module.useUiPathValidationStore.getState().sourceExtractionResult, rawSource);
   assert.equal(module.useUiPathValidationStore.getState().extractionResultCasing, 'pascal');
   assert.deepEqual(plain(module.useUiPathValidationStore.getState().rawOcrPages), [{ status: 'available', page: 0, text: 'original OCR' }]);
@@ -284,19 +303,24 @@ test('UiPath validation store activation retains raw source and passes its profi
   assert.deepEqual(plain(module.useUiPathValidationStore.getState().ocrWarnings), []);
 });
 
-test('UiPath validation store uploads validated output before completing the action', async () => {
+test('UiPath validation store submits disabled indexing as null without indexing summary keys', async () => {
   const order = [];
   const document = { documentId: 'doc-1' };
   const store = loadStore({
     document,
     order,
+    validatedOutput: { summary: { fieldsReviewed: 1 } },
     complete: async (outcome, outputs, context) => {
       assert.equal(outcome, 'Submit');
       assert.equal(outputs.documentId, 'doc-1');
       assert.equal(outputs.validatedExtractionResultsPath, '/validated/output.zip');
+      assert.equal(outputs.indexCodes, null);
       assert.equal(outputs.reviewStatus, 'completed');
       assert.equal(outputs.reviewSummary.documentId, 'doc-1');
       assert.equal(outputs.reviewSummary.fieldsReviewed, 1);
+      for (const key of ['totalIndexCodes', 'verifiedIndexCodes', 'unverifiedIndexCodes', 'indexCodeWarnings']) {
+        assert.equal(Object.hasOwn(outputs.reviewSummary, key), false);
+      }
       assert.equal(context.taskId, 10698153);
       assert.equal(context.folderId, 2);
     },
@@ -307,6 +331,38 @@ test('UiPath validation store uploads validated output before completing the act
   assert.deepEqual(order, ['commit-drafts', 'bucket', 'patch', 'upload', 'complete']);
   assert.equal(store.getState().submitting, false);
   assert.equal(store.getState().submitError, null);
+});
+
+test('UiPath validation store submits enabled-empty indexing and retains indexing summary keys', async () => {
+  const document = { documentId: 'doc-enabled', indexing: { entries: [], warnings: [] } };
+  const store = loadStore({
+    document,
+    validatedOutput: {
+      indexCodes: [],
+      summary: {
+        fieldsReviewed: 1,
+        totalIndexCodes: 0,
+        verifiedIndexCodes: 0,
+        unverifiedIndexCodes: 0,
+        indexCodeWarnings: 0,
+      },
+    },
+    complete: async (_outcome, outputs) => {
+      assert.deepEqual(plain(outputs.indexCodes), []);
+      assert.deepEqual(plain(outputs.reviewSummary), {
+        fieldsReviewed: 1,
+        totalIndexCodes: 0,
+        verifiedIndexCodes: 0,
+        unverifiedIndexCodes: 0,
+        indexCodeWarnings: 0,
+        activeSeconds: outputs.reviewSummary.activeSeconds,
+        submittedAt: outputs.reviewSummary.submittedAt,
+        documentId: 'doc-enabled',
+      });
+    },
+  });
+
+  await store.getState().submitUiPathReview();
 });
 
 test('UiPath validation store submits despite projection warnings', async () => {
@@ -451,6 +507,8 @@ test('C8 lifecycle loads, mutates, and uploads a PascalCase ZIP field-group arti
     const outputTable = resultsDocument[key('tables', 'Tables')][0];
 
     assert.ok(result.ResultsDocument);
+    assert.equal(result.indexCodes, undefined);
+    assert.equal(result.IndexCodes, undefined);
     assert.equal(result.ExtractionResult, undefined);
     assert.equal(result.extractionResult, undefined);
     assert.equal(result.resultsDocument, undefined);

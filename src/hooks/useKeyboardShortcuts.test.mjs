@@ -20,8 +20,8 @@ function createHarness(overrides = {}) {
     ...overrides,
   };
   const actions = [
-    'setActiveRule', 'setActiveField', 'setActiveCell', 'setCurrentPage', 'setShowOnlyLowConfidence',
-    'acknowledgeBusinessRule', 'verifyField', 'markFieldMissing', 'restoreFieldOriginal',
+    'setActiveRule', 'setActiveField', 'setActiveCell', 'setActiveIndexEntry', 'setCurrentPage', 'setShowOnlyLowConfidence',
+    'acknowledgeBusinessRule', 'verifyIndexEntry', 'removeIndexEntry', 'verifyField', 'markFieldMissing', 'restoreFieldOriginal',
     'verifyTableCell', 'verifyTableRow', 'markTableCellMissing', 'restoreTableCellOriginal',
     'verifyGroupComponent', 'verifyGroupOccurrence', 'markGroupComponentMissing',
     'restoreGroupComponentOriginal', 'exitGroupContext', 'advanceToNextReviewTarget',
@@ -161,4 +161,25 @@ test('existing scalar, table, link, missing, undo, and page shortcuts remain rou
     ['restoreTableCellOriginal', 'items', 2, 3], ['setCurrentPage', 0],
   ]);
   cell.dispose();
+});
+
+test('indexing shortcuts ignore stale selection when disabled and retain enabled actions', () => {
+  const disabled = createHarness({ activeIndexEntryId: 'stale-index-entry' });
+  assert.deepEqual(disabled.press('Enter'), { prevented: 1, stopped: 0 });
+  assert.deepEqual(disabled.press('Delete'), { prevented: 0, stopped: 0 });
+  assert.deepEqual(disabled.calls, []);
+  disabled.dispose();
+
+  const enabled = createHarness({
+    document: { pageCount: 2, indexing: { entries: [{ id: 'index-entry' }], warnings: [] } },
+    activeIndexEntryId: 'index-entry',
+  });
+  assert.deepEqual(enabled.press('Enter'), { prevented: 1, stopped: 0 });
+  assert.deepEqual(enabled.press('Delete'), { prevented: 1, stopped: 0 });
+  assert.deepEqual(enabled.calls, [
+    ['verifyIndexEntry', 'index-entry'],
+    ['advanceToNextReviewTarget'],
+    ['removeIndexEntry', 'index-entry'],
+  ]);
+  enabled.dispose();
 });

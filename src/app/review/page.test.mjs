@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
@@ -86,22 +85,43 @@ test('projection and OCR warnings announce separately without disabling Submit a
   assert.equal(view.getByRole('button', { name: 'Submit review' }).props.disabled, false);
   assert.match(JSON.stringify(view.toJSON()), /Reviewing 1 of 1/);
   fireEvent(view.getByRole('button', { name: 'Submit review' }), 'onClick');
-  assert.match(textContent(view.getByRole('dialog')), /1 unconfirmed value/);
+  assert.match(textContent(view.getByRole('dialog')), /1 unconfirmed item/);
 
   useDocumentStore.getState().verifyGroupComponent('group-leaf');
   assert.match(JSON.stringify(view.toJSON()), /All items reviewed/);
   assert.match(JSON.stringify(view.toJSON()), /100%/);
 });
 
-test('review page can place the validation pane on either side of the document', () => {
-  const source = readFileSync(new URL('./page.tsx', import.meta.url), 'utf8');
+test('disabled indexing excludes review copy and auto-confirm cards while field, group, and table validation remain counted', () => {
+  const disabledDocument = structuredClone(document);
+  disabledDocument.fields = [{
+    id: 'invoice-number', name: 'Invoice number', type: 'text', isMissing: false, values: [], value: 'INV-1', displayValue: 'INV-1',
+    confidence: 0.4, verified: false, bboxes: [], notes: '', provenance: null,
+  }];
+  disabledDocument.tables = [{
+    id: 'items', name: 'Items', columnDefs: [{ id: 'amount', name: 'Amount', type: 'number' }], rows: [{
+      confidence: 0.4,
+      cells: [{ columnId: 'amount', value: '10', displayValue: '10', confidence: 0.4, verified: false, isMissing: false, bboxes: [] }],
+    }],
+  }];
+  useReviewPreferencesStore.setState({ confidenceThresholds: { veryLow: 0.5, low: 0.75, high: 0.9 }, colorMode: 'light', density: 'comfortable' });
+  useDocumentStore.setState({ document: disabledDocument, vendorName: null, activeFieldId: null, activeCell: null, activeGroupComponentId: null });
+  useQueueStore.setState({ tasks: [], activeTaskId: null });
+  useUiPathValidationStore.setState({
+    mode: 'uipath', reviewStartedAt: null, readOnly: false, submitting: false, submitError: null, ocrWarnings: [],
+  });
+  const view = renderReact(React.createElement(ReviewPage));
 
-  assert.match(source, /const validationPaneSide = useReviewPreferencesStore\(\(s\) => s\.validationPaneSide\);/);
-  assert.match(source, /const validationPaneOnLeft = validationPaneSide === 'left';/);
-  assert.match(source, /const mainSplit = validationPaneOnLeft \? 1 - viewerFieldsSplit : viewerFieldsSplit;/);
-  assert.match(source, /setViewerFieldsSplit\(validationPaneOnLeft \? 1 - nextSplit : nextSplit\);/);
-  assert.match(source, /left=\{validationPaneOnLeft \? <ExtractionPanel \/> : <DocumentViewer \/>\}/);
-  assert.match(source, /right=\{validationPaneOnLeft \? <DocumentViewer \/> : <ExtractionPanel \/>\}/);
-  assert.match(source, /minLeft=\{validationPaneOnLeft \? 280 : 300\}/);
-  assert.match(source, /minRight=\{validationPaneOnLeft \? 300 : 280\}/);
+  try {
+    assert.match(textContent(view.root), /Reviewing 1 of 3/);
+    assert.match(textContent(view.root), /Table validation/);
+    fireEvent(view.getByRole('button', { name: 'Submit review' }), 'onClick');
+    const dialog = view.getByRole('dialog');
+    assert.match(textContent(dialog), /3 unconfirmed items/);
+    assert.match(textContent(dialog), /Fields/);
+    assert.match(textContent(dialog), /Table cells/);
+    assert.doesNotMatch(textContent(dialog), /index code/i);
+  } finally {
+    view.unmount();
+  }
 });

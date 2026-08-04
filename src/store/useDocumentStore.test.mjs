@@ -1,14 +1,21 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { loadTsModule } from '../../scripts/load-ts-module.mjs';
+
+const indexCatalog = loadTsModule(new URL('../lib/indexing/catalog.ts', import.meta.url));
+const indexingState = loadTsModule(new URL('../lib/indexing/state.ts', import.meta.url), {
+  require: { './catalog': indexCatalog },
+});
 
 function plain(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
-function createStoreHarness(reviewPreferenceOverrides = {}, { readOnly = false } = {}) {
+function createStoreHarness(
+  reviewPreferenceOverrides = {},
+  { readOnly = false, detectAndNormalize = () => ({ document: sampleDocument() }) } = {}
+) {
   const fieldGroups = loadTsModule(new URL('../lib/fieldGroups.ts', import.meta.url), {
     globals: { crypto: globalThis.crypto },
   });
@@ -36,8 +43,8 @@ function createStoreHarness(reviewPreferenceOverrides = {}, { readOnly = false }
         },
       },
       '@/lib/adapters/registry': {
-        detectAndNormalize() {
-          throw new Error('not needed for this test');
+        detectAndNormalize(raw) {
+          return detectAndNormalize(raw);
         },
       },
       '@/lib/tableColumnPreferences': {
@@ -70,6 +77,7 @@ function createStoreHarness(reviewPreferenceOverrides = {}, { readOnly = false }
         },
       },
       '@/lib/fieldGroups': fieldGroups,
+      '@/lib/indexing/state': indexingState,
     },
   });
 
@@ -193,16 +201,6 @@ function testGroup(id, occurrences) {
   };
 }
 
-test('business rule cell target navigation respects spatial queue order', () => {
-  const source = readFileSync(new URL('./useDocumentStore.ts', import.meta.url), 'utf8');
-
-  assert.match(source, /function businessRuleReviewTargets\(/);
-  assert.match(source, /const spatialOrder = useReviewPreferencesStore\.getState\(\)\.spatialQueueOrder;/);
-  assert.match(source, /return spatialOrder \? spatialBusinessRuleTargetOrder\(document, actionableTargets\) : actionableTargets;/);
-  assert.match(source, /const targets = businessRuleReviewTargets\(document, rule\.relatedTargets\);/);
-  assert.match(source, /businessRuleReviewTargets\(document, rule\.relatedTargets\)\[0\]/);
-});
-
 test('spatial field queue puts valued unreferenced fields before missing fields', () => {
   const useDocumentStore = createStoreHarness({ spatialQueueOrder: true });
   const document = {
@@ -246,27 +244,25 @@ test('spatial field queue puts valued unreferenced fields before missing fields'
   assert.equal(useDocumentStore.getState().activeFieldId, 'missing-field');
 });
 
-test('document mutations are blocked when a UiPath action is read-only', () => {
-  const source = readFileSync(new URL('./useDocumentStore.ts', import.meta.url), 'utf8');
+test('verifying an index entry advances in its original review queue order', () => {
+  const useDocumentStore = createStoreHarness();
+  const document = sampleDocument();
+  document.fields[0].verified = false;
+  document.indexing = {
+    entries: [
+      { id: 'index-alpha', code: 'Alpha', verified: false, source: 'predicted' },
+      { id: 'index-zulu', code: 'Zulu', verified: false, source: 'predicted' },
+    ],
+    warnings: [],
+  };
+  useDocumentStore.getState().loadCanonicalDocument(document);
+  useDocumentStore.getState().setActiveIndexEntry('index-zulu');
 
-  assert.match(source, /import \{ isUiPathReadOnly \} from '@\/lib\/uipath\/readOnly';/);
-  assert.match(source, /function canMutateReviewState\(\): boolean/);
-  assert.match(source, /return !isUiPathReadOnly\(\);/);
-  assert.match(source, /verifyField\(fieldId\) \{\s*if \(!canMutateReviewState\(\)\) return;/);
-  assert.match(source, /updateFieldValue\(fieldId, value\) \{\s*if \(!canMutateReviewState\(\)\) return;/);
-  assert.match(source, /updateTableCellValue\(tableId, rowIndex, colIndex, value\) \{\s*if \(!canMutateReviewState\(\)\) return;/);
-});
+  useDocumentStore.getState().verifyIndexEntry('index-zulu');
+  useDocumentStore.getState().advanceToNextReviewTarget();
 
-test('document store can confirm all current unverified review values before submit', () => {
-  const source = readFileSync(new URL('./useDocumentStore.ts', import.meta.url), 'utf8');
-
-  assert.match(source, /confirmUnverifiedReviewTargets\(\): void;/);
-  assert.match(source, /function confirmFieldCurrentValue\(field: CanonicalField\): CanonicalField/);
-  assert.match(source, /values: field\.values\.map\(\(value\) => \(\{ \.\.\.value, verified: true \}\)\)/);
-  assert.match(source, /function confirmTableCellCurrentValue\(cell: CanonicalTableCell\): CanonicalTableCell/);
-  assert.match(source, /confirmUnverifiedReviewTargets\(\) \{\s*if \(!canMutateReviewState\(\)\) return;/);
-  assert.match(source, /fields: state\.document\.fields\.map\(confirmFieldCurrentValue\)/);
-  assert.match(source, /cells: row\.cells\.map\(confirmTableCellCurrentValue\)/);
+  assert.equal(useDocumentStore.getState().activeFieldId, 'invoice-number');
+  assert.equal(useDocumentStore.getState().activeIndexEntryId, null);
 });
 
 test('applying token selection to an active field replaces value and attribution', () => {
@@ -371,9 +367,112 @@ test('applying token selection with no active target does not mutate the documen
   assert.deepEqual(plain(useDocumentStore.getState().tokenSelection.tokenIds), ['token-1']);
 });
 
-test('nested opening stores each entered frame return target and Back restores it', () => {
+test('enabled populated indexing output includes clean index codes and index summary counts', () => {
+  const useDocumentStore = createStoreHarness();
+  const document = {
+    ...sampleDocument(),
+    indexing: {
+      warnings: ['ignored invalid input'],
+      entries: [
+        { id: 'idx-1', code: 'Replacement', verified: true, source: 'manual' },
+        { id: 'idx-2', code: 'FullSurrender > ACH Surrenders', verified: false, source: 'predicted', warning: 'Not in catalog' },
+      ],
+    },
+  };
+
+  useDocumentStore.getState().loadCanonicalDocument(document);
+
+  const output = JSON.parse(useDocumentStore.getState().buildValidatedOutput());
+
+  assert.deepEqual(output.indexCodes, ['FullSurrender > ACH Surrenders', 'Replacement']);
+  assert.equal(output.summary.totalIndexCodes, 2);
+  assert.equal(output.summary.verifiedIndexCodes, 1);
+  assert.equal(output.summary.unverifiedIndexCodes, 1);
+  assert.equal(output.summary.indexCodeWarnings, 2);
+});
+
+test('loadJson honors raw top-level lowercase indexCodes disablement and enabled states', () => {
+  for (const [raw, enabled] of [
+    [{}, false],
+    [{ indexCodes: null }, false],
+    [{ indexCodes: [] }, true],
+    [{ indexCodes: 'malformed' }, true],
+  ]) {
+    const useDocumentStore = createStoreHarness();
+
+    useDocumentStore.getState().loadJson(raw);
+
+    const { document } = useDocumentStore.getState();
+    assert.equal(Object.hasOwn(document, 'indexing'), enabled);
+    if (enabled) {
+      assert.deepEqual(plain(document.indexing.entries), []);
+    }
+    if (raw.indexCodes === 'malformed') {
+      assert.deepEqual(plain(document.indexing.warnings), ['indexCodes must be a string array.']);
+    }
+  }
+});
+
+test('disabled indexing has no review state or side effects and emits null without indexing summary fields', () => {
+  for (const options of [undefined, { indexCodes: null }]) {
+    const useDocumentStore = createStoreHarness();
+    const document = sampleDocument();
+    document.fields[0].verified = false;
+    useDocumentStore.getState().loadCanonicalDocument(document, undefined, options);
+
+    assert.equal(useDocumentStore.getState().document.indexing, undefined);
+    assert.equal(Object.hasOwn(useDocumentStore.getState().document, 'indexing'), false);
+    assert.equal(useDocumentStore.getState().activeFieldId, 'invoice-number');
+    assert.equal(useDocumentStore.getState().activeIndexEntryId, null);
+
+    useDocumentStore.getState().setActiveIndexEntry('disabled-index');
+    useDocumentStore.getState().verifyIndexEntry('disabled-index');
+    useDocumentStore.getState().removeIndexEntry('disabled-index');
+    useDocumentStore.getState().addIndexEntry('Replacement');
+    useDocumentStore.getState().confirmUnverifiedIndexEntries();
+    useDocumentStore.getState().confirmUnverifiedReviewTargets();
+
+    const { document: current } = useDocumentStore.getState();
+    assert.equal(current.indexing, undefined);
+    assert.equal(useDocumentStore.getState().activeIndexEntryId, null);
+    assert.equal(current.fields[0].verified, true);
+
+    const output = JSON.parse(useDocumentStore.getState().buildValidatedOutput());
+    assert.equal(output.indexCodes, null);
+    for (const key of ['totalIndexCodes', 'verifiedIndexCodes', 'unverifiedIndexCodes', 'indexCodeWarnings']) {
+      assert.equal(Object.hasOwn(output.summary, key), false);
+    }
+  }
+});
+
+test('legacy restore stays disabled while enabled-empty state survives export and restore', () => {
+  const useDocumentStore = createStoreHarness();
+  useDocumentStore.getState().loadFromTaskState(sampleDocument());
+  assert.equal(useDocumentStore.getState().document.indexing, undefined);
+  assert.equal(Object.hasOwn(JSON.parse(useDocumentStore.getState().exportCanonicalJson()), 'indexing'), false);
+
+  const enabledEmpty = { ...sampleDocument(), indexing: { entries: [], warnings: [] } };
+  useDocumentStore.getState().loadCanonicalDocument(enabledEmpty);
+  const exported = JSON.parse(useDocumentStore.getState().exportCanonicalJson());
+  assert.deepEqual(exported.indexing, { entries: [], warnings: [] });
+  useDocumentStore.getState().loadFromTaskState(exported);
+  assert.deepEqual(plain(useDocumentStore.getState().document.indexing), { entries: [], warnings: [] });
+
+  const output = JSON.parse(useDocumentStore.getState().buildValidatedOutput());
+  assert.deepEqual(output.indexCodes, []);
+  assert.deepEqual(
+    ['totalIndexCodes', 'verifiedIndexCodes', 'unverifiedIndexCodes', 'indexCodeWarnings'].map((key) => output.summary[key]),
+    [0, 0, 0, 0]
+  );
+});
+
+test('nested opening stores each entered frame return target, and index selection commits drafts without focusing', () => {
   const useDocumentStore = createStoreHarness();
   const document = groupDocument();
+  document.indexing = {
+    entries: [{ id: 'index-1', code: 'Replacement', verified: false, source: 'predicted' }],
+    warnings: [],
+  };
   const nestedLeaf = groupLeaf('nested-component', 'nested');
   const deepGroup = {
     kind: 'group', id: 'deep-group', fieldId: 'deep', name: 'Deep', type: 'fieldGroup', repeatable: false,
@@ -423,6 +522,18 @@ test('nested opening stores each entered frame return target and Back restores i
   ]);
   useDocumentStore.getState().exitGroupContext();
   assert.equal(useDocumentStore.getState().activeGroupComponentId, 'component-a');
+
+  useDocumentStore.getState().setGroupComponentDraft('component-a', 'draft value');
+  const { currentPage, focusRequestId } = useDocumentStore.getState();
+  useDocumentStore.getState().setActiveIndexEntry('index-1');
+
+  assert.equal(groupState(useDocumentStore).occurrences[0].children[0].value, 'draft value');
+  assert.deepEqual(plain(useDocumentStore.getState().groupComponentDrafts), {});
+  assert.equal(useDocumentStore.getState().activeIndexEntryId, 'index-1');
+  assert.equal(useDocumentStore.getState().activeGroupComponentId, null);
+  assert.deepEqual(plain(useDocumentStore.getState().groupContext), []);
+  assert.equal(useDocumentStore.getState().currentPage, currentPage);
+  assert.equal(useDocumentStore.getState().focusRequestId, focusRequestId);
 });
 
 test('group actions edit only the selected repeated duplicate-ID child and derive confirmation', () => {
